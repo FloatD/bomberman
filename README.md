@@ -12,3 +12,7 @@ python blast_arena.py
 - **In game:** Move with the left stick, D-pad, WASD or arrow keys. Press **A** or **Space** to use your current ability. Press **Menu** or **P** to pause.
 
 Run the automated tests with `python -m unittest discover -s tests`.
+
+## NPC difficulty
+
+Set NPC difficulty in Match Setup before starting. **Easy** clears crates and avoids hazards but doesn't hunt players or collect special weapons. **Medium** uses pickups and attacks when it has a shot. **Hard** seeks attack angles against any opponent, but has a 240 ms reaction delay for new threats or attack opportunities (plus the next decision tick). It doesn't wait to escape a bomb it placed itself.

@@ -18,6 +18,13 @@ ROCKET_STEP = 0.11
 WEAPON_CHARGES = 2
 WEAPON_ITEMS = "LRT"
 WEAPON_DROP_CHANCE = 0.08
+NPC_PROFILES = {
+    "easy": "Clears crates and doesn't hunt players.",
+    "medium": "Clears crates, uses pickups and attacks when it has a shot.",
+    "hard": "Looks for attack angles, but takes a moment to react.",
+}
+NPC_DIFFICULTIES = tuple(NPC_PROFILES)
+HARD_REACTION_TIME = 0.24
 UPGRADE_DROP_RATES = (("B", 0.26), ("F", 0.19), ("S", 0.08))
 PAD_ACTIONS = ("bomb", "pause", "laser", "rocket")
 PAD_BUTTONS = (0, 7, 1, 2)
@@ -62,6 +69,10 @@ class Player:
     charges: int = 0
     slow_timer: float = 0
     score: int = 0
+    attack_opportunity: tuple | None = None
+    attack_ready_at: float = 0
+    hazard_seen: bool = False
+    hazard_ready_at: float = 0
 
     @property
     def pos(self):
@@ -93,7 +104,10 @@ class Rocket:
 
 class Arena:
     def __init__(self, humans=1, seed=None, map_type="normal", *,
-                 weapons=True, slow_bombs=True):
+                 weapons=True, slow_bombs=True, npc_difficulty="medium"):
+        if npc_difficulty not in NPC_DIFFICULTIES:
+            raise ValueError(f"Unknown NPC difficulty: {npc_difficulty}")
+        self.npc_difficulty = npc_difficulty
         self.enabled_specials = ("LR" if weapons else "") + ("T" if slow_bombs else "")
         self.rng = random.Random(seed)
         if map_type == "random":
@@ -300,7 +314,10 @@ class Arena:
         return 0 if blocked else max(0, distance - remaining)
 
     def collect_item(self, p):
-        item = self.items.pop(p.pos, None)
+        item = self.items.get(p.pos)
+        if item in WEAPON_ABILITIES and not p.human and self.npc_difficulty == "easy":
+            return  # Easy bots leave offensive pickups for other players.
+        self.items.pop(p.pos, None)
         if item == "B":
             p.capacity = min(5, p.capacity + 1)
         elif item == "F":
@@ -533,15 +550,18 @@ class Arena:
         return None
 
     def hunt_target(self, p, danger):
-        """Find the nearest human reachable within four safe steps."""
-        humans = {q.pos: q for q in self.players if q.human and q.alive}
+        """Find a nearby target, preferring humans on medium only."""
+        opponents = {
+            q.pos: q for q in self.players if q.alive and q is not p
+            and (q.human or self.npc_difficulty == "hard")
+        }
         queue = deque([(p.pos, [])])
         seen = {p.pos}
         while queue:
             cell, route = queue.popleft()
-            if route and cell in humans:
-                return humans[cell], route
-            if len(route) == 4:
+            if route and cell in opponents:
+                return opponents[cell], route
+            if len(route) >= (7 if self.npc_difficulty == "hard" else 4):
                 continue
             for dx, dy in DIRS:
                 nxt = cell[0] + dx, cell[1] + dy
@@ -550,7 +570,7 @@ class Arena:
                     queue.append((nxt, route + [(dx, dy)]))
         return None, None
 
-    def clear_shot(self, origin, target):
+    def clear_shot(self, origin, target, *, allow_target_crate=False):
         dx = target[0] - origin[0]
         dy = target[1] - origin[1]
         if (dx and dy) or not (dx or dy):
@@ -559,35 +579,81 @@ class Arena:
         cell = origin
         while cell != target:
             cell = cell[0] + direction[0], cell[1] + direction[1]
-            if cell in self.walls or cell in self.crates or any(b.pos == cell for b in self.bombs):
+            if (cell in self.walls
+                    or (cell in self.crates and not (cell == target and allow_target_crate))
+                    or any(b.pos == cell for b in self.bombs)):
                 return None
         return direction
 
+    def bot_route(self, p, danger, goal, max_steps):
+        """First safe step toward a reachable tactical position."""
+        queue = deque([(p.pos, None, 0)])
+        seen = {p.pos}
+        while queue:
+            cell, first, steps = queue.popleft()
+            if first is not None and goal(cell):
+                return first
+            if steps >= max_steps:
+                continue
+            for dx, dy in DIRS:
+                nxt = cell[0] + dx, cell[1] + dy
+                if nxt not in seen and nxt not in danger and self.walkable(nxt):
+                    seen.add(nxt)
+                    queue.append((nxt, first or (dx, dy), steps + 1))
+        return None
+
+    def bot_can_bomb(self, p, cell):
+        imagined = Bomb(cell, p.number, p.power)
+        route = self.escape(cell, self.danger(imagined, observer=p))
+        # Include the next decision and hard's possible dodge delay in the fuse budget.
+        return bool(route) and len(route) / p.move_speed + 0.4 < imagined.fuse
+
+    def bot_attack_ready(self, p, opportunity):
+        """Hard must see the same opportunity for a human-scale wind-up."""
+        if self.npc_difficulty != "hard":
+            return True
+        if p.attack_opportunity != opportunity:
+            p.attack_opportunity = opportunity
+            p.attack_ready_at = self.time - HARD_REACTION_TIME
+        return self.time <= p.attack_ready_at
+
+    def bot_dodge(self, p, danger, blast_danger):
+        p.attack_opportunity = None
+        if self.npc_difficulty == "hard" and not p.hazard_seen:
+            p.hazard_seen = True
+            planned_blast = any(b.owner == p.number and b.pos == p.pos for b in self.bombs)
+            p.hazard_ready_at = self.time - (0 if planned_blast else HARD_REACTION_TIME)
+        if self.npc_difficulty == "hard" and self.time > p.hazard_ready_at:
+            return None
+        # A slowdown is preferable to staying in an explosion's path.
+        route = self.escape(p.pos, blast_danger if p.pos in blast_danger else danger)
+        return route[0] if route else None
+
     def bot_direction(self, p):
         x, y = p.pos
+        difficulty = self.npc_difficulty
         danger = self.danger(observer=p)
         blast_danger = self.danger()
 
         if p.pos in danger:
-            # A slowdown is preferable to staying in an explosion's path.
-            route = self.escape(p.pos, blast_danger if p.pos in blast_danger else danger)
-            if route:
-                return route[0]
-            return
+            return self.bot_dodge(p, danger, blast_danger)
+        p.hazard_seen = False
 
-        if p.ability in ("laser", "rocket"):
-            human, route = self.hunt_target(p, danger)
-            if human:
-                direction = self.clear_shot(p.pos, human.pos)
+        if difficulty != "easy" and p.ability in ("laser", "rocket"):
+            opponent, route = self.hunt_target(p, danger)
+            if opponent:
+                direction = self.clear_shot(p.pos, opponent.pos)
                 safe = (p.ability == "laser" or not direction or
                         p.pos not in self.rocket_danger(p.pos, direction, p))
                 if direction and safe:
                     p.facing = direction
-                    if p.weapon_cooldown <= 0:
+                    if (p.weapon_cooldown <= 0 and
+                            self.bot_attack_ready(p, (p.pos, p.ability, direction, opponent.number))):
                         self.use_ability(p)
+                        p.attack_opportunity = None
                     return
+                p.attack_opportunity = None
                 if p.ability == "rocket" and direction and not safe:
-                    # Back away from a target too close for a safe rocket blast.
                     retreat = (-direction[0], -direction[1])
                     cell = (x + retreat[0], y + retreat[1])
                     if self.walkable(cell) and cell not in danger:
@@ -595,44 +661,82 @@ class Arena:
                     return
                 return route[0]
 
-        if p.ability == "rocket" and p.weapon_cooldown <= 0:
+        if difficulty != "easy" and p.ability == "rocket" and p.weapon_cooldown <= 0:
             targets = self.rocket_targets(p, p.pos)
             if targets and targets[0][0] < 2:
                 p.facing = targets[0][2]
-                self.use_ability(p)
+                if self.bot_attack_ready(p, (p.pos, "rocket", p.facing)):
+                    self.use_ability(p)
+                    p.attack_opportunity = None
                 return
             route = self.rocket_crate_route(p, danger)
             if route:
+                p.attack_opportunity = None
                 return route
             if targets:
                 p.facing = targets[0][2]
-                self.use_ability(p)
+                if self.bot_attack_ready(p, (p.pos, "rocket", p.facing)):
+                    self.use_ability(p)
+                    p.attack_opportunity = None
                 return
 
         blast = self.rays(p.pos, p.power)
-        target = bool(blast & self.crates) or any(
-            q.alive and q.number != p.number and q.pos in blast
-            for q in self.players
-        )
-
-        if target and self.rng.random() < 0.65:
-            if p.ability == "laser":
-                self.use_ability(p)
-                return
-            if p.ability == "rocket":
-                pass
-            else:
-                imagined = Bomb(p.pos, p.number, p.power)
-                if self.escape(p.pos, self.danger(imagined, observer=p)):
-                    if self.place(p):
+        opponents = {q.pos for q in self.players if q.alive and q is not p}
+        if difficulty == "hard":
+            # Use visible movement targets as a small lead, not future input.
+            opponents.update(q.move_target for q in self.players
+                             if q.alive and q is not p and q.move_target is not None)
+        attack = difficulty != "easy" and bool(blast & opponents)
+        nearby_crates = blast & self.crates
+        if p.ability in ("bomb", "slow bomb") and (nearby_crates or attack):
+            if self.bot_can_bomb(p, p.pos):
+                if difficulty == "hard":
+                    if not self.bot_attack_ready(p, (p.pos, p.ability, "blast")):
                         return
+                    if self.place(p):
+                        p.attack_opportunity = None
+                        return
+                elif self.rng.random() < 0.65 and self.place(p):
+                    return
+
+        if difficulty != "easy" and p.ability == "laser" and p.weapon_cooldown <= 0:
+            for crate in sorted(nearby_crates):
+                direction = self.clear_shot(p.pos, crate, allow_target_crate=True)
+                if direction:
+                    p.facing = direction
+                    if self.bot_attack_ready(p, (p.pos, "laser", p.facing, crate)):
+                        self.use_ability(p)
+                        p.attack_opportunity = None
+                    return
+
+        p.attack_opportunity = None
+        # Hard takes safe attack angles against any opponent once areas open.
+        if difficulty == "hard" and opponents and p.ability == "bomb":
+            route = self.bot_route(
+                p, danger,
+                lambda cell: bool(self.rays(cell, p.power) & opponents)
+                and self.bot_can_bomb(p, cell), 7,
+            )
+            if route:
+                return route
+
+        if self.crates:
+            route = self.bot_route(
+                p, danger, lambda cell: bool(self.rays(cell, p.power) & self.crates)
+                and (p.ability == "laser" or self.bot_can_bomb(p, cell)),
+                COLS * ROWS if difficulty == "easy" else 8,
+            )
+            if route:
+                return route
+
+        if difficulty == "easy":
+            return None  # No crate work reachable: wait rather than hunt a player.
 
         options = [
             d for d in DIRS
             if self.walkable((x + d[0], y + d[1]))
             and (x + d[0], y + d[1]) not in danger
         ]
-
         if options:
             def score(d):
                 cell = x + d[0], y + d[1]
@@ -643,7 +747,7 @@ class Arena:
     def bot(self, p, dt):
         p.think -= dt
         if p.move_target is None and p.think <= 0:
-            p.think = 0.09
+            p.think = 0.16 if self.npc_difficulty == "easy" else 0.09
             direction = self.bot_direction(p)
             if direction:
                 p.facing = direction
@@ -847,6 +951,7 @@ class Game:
         self.map_type = "normal"
         self.weapons = True
         self.slow_bombs = True
+        self.npc_difficulty = "medium"
         self.setup_focus = 0
         self.pad_menu_directions = [(0, 0)] * 4
         self.debug = False
@@ -874,6 +979,7 @@ class Game:
         self.arena = Arena(
             sum(device is not None for device in self.claims), map_type=self.map_type,
             weapons=self.weapons, slow_bombs=self.slow_bombs,
+            npc_difficulty=self.npc_difficulty,
         )
         for player, device in zip(self.arena.players, self.claims):
             player.human = device is not None
@@ -894,6 +1000,9 @@ class Game:
              "Laser pistol and rocket launcher drops."),
             ("slow_bombs", "Slow bombs", ((True, "On"), (False, "Off")),
              "Slow-bomb drops. Regular bombs and upgrades stay on."),
+            ("npc_difficulty", "NPC difficulty",
+             tuple((level, level.title()) for level in NPC_DIFFICULTIES),
+             NPC_PROFILES[self.npc_difficulty]),
         ]
 
     def setup_row_rect(self, row):
