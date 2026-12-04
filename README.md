@@ -1,1 +1,22 @@
-# bomberman
+# Blast Arena
+
+A local multiplayer Bomberman-style game for up to four players.
+
+```sh
+python -m pip install -r requirements.txt
+python blast_arena.py
+```
+
+- **Lobby:** Press **A** on each controller or **Space** on the keyboard to claim a seat. Unclaimed seats are NPCs. Press the Xbox **Menu** (☰) button or **Enter** to continue.
+- **Match setup:** Use the D-pad, left stick or arrow keys to navigate, and **A**, **Space** or left/right to change a setting. Choose Normal or Random Maze, and toggle laser/rocket drops and slow-bomb drops independently. Regular bombs and bomb/speed upgrades stay enabled. Press **Menu** or **Enter** to start, or **B** or **Esc** to return to the lobby.
+- **In game:** Move with the left stick, D-pad, WASD or arrow keys. Press **A** or **Space** to use your current ability. Press **Menu** or **P** to pause.
+
+In Match Setup, press **F1** or controller **X** to show the debug crate-weight editor. Use up/down to select a row and left/right (or the on-screen minus/plus buttons) to change its weight. The percentages are shares of item drops, not chances per crate. These overrides apply to rounds started with debug mode on, and **Reset weights** restores the JSON defaults. Nothing is written to the file.
+
+Run the automated tests with `python -m unittest discover -s tests`.
+
+## Crate drops
+
+Edit [`crate_drops.json`](crate_drops.json) and restart the game to apply changes. Each destroyed crate rolls `drop_chance_percent` (0–100) once. When a crate drops an item, its chance of being a particular item is that item's weight divided by the sum of all eligible weights. Weights must be nonnegative whole numbers. Set a weight to 0 to remove that pickup.
+
+The default is a 90% drop chance and a total weight of 48. With everything enabled, a weight-10 item gets 10/48 of drops (18.75% of all crates), and a weight-4 item gets 4/48 of drops (7.5% of all crates). Items disabled in Match Setup don't count toward the total. If no eligible items have a positive weight, crates drop nothing.
