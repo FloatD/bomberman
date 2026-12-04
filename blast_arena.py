@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import pygame as pg
 
 import arena_art as art
-from crate_drop_rules import DropConfigError, load_drop_rules
+from crate_drop_rules import DropConfigError, DropRules, load_drop_rules
 
 COLS, ROWS, TILE = 17, 15, 42
 WIDTH, HEIGHT = 1000, 760
@@ -41,6 +41,12 @@ MENU_KEYS = {
     pg.K_UP: (0, -1), pg.K_w: (0, -1), pg.K_DOWN: (0, 1), pg.K_s: (0, 1),
 }
 WEAPON_ABILITIES = {"L": "laser", "R": "rocket", "T": "slow bomb"}
+PICKUP_LABELS = {
+    "B": "Extra bomb", "F": "Longer blast", "S": "Speed boost",
+    "L": "Laser pistol", "R": "Rocket launcher", "T": "Slow bomb",
+}
+DEBUG_WEIGHT_PANEL = pg.Rect(556, 204, 406, 350)
+RESET_WEIGHTS = pg.Rect(572, 505, 374, 32)
 COLORS = [
     (73, 220, 255),
     (255, 107, 173),
@@ -101,13 +107,17 @@ class Rocket:
     origin: tuple = None
 
 
+def special_drop_codes(weapons, slow_bombs):
+    return ("LR" if weapons else "") + ("T" if slow_bombs else "")
+
+
 class Arena:
     def __init__(self, humans=1, seed=None, map_type="normal", *,
                  weapons=True, slow_bombs=True, npc_difficulty="medium", drop_rules=None):
         if npc_difficulty not in NPC_DIFFICULTIES:
             raise ValueError(f"Unknown NPC difficulty: {npc_difficulty}")
         self.npc_difficulty = npc_difficulty
-        self.enabled_specials = ("LR" if weapons else "") + ("T" if slow_bombs else "")
+        self.enabled_specials = special_drop_codes(weapons, slow_bombs)
         rules = drop_rules if drop_rules is not None else load_drop_rules()
         self.drop_rules = rules.for_match(self.enabled_specials)
         self.rng = random.Random(seed)
@@ -926,6 +936,7 @@ class Controllers:
 class Game:
     def __init__(self):
         self.drop_rules = load_drop_rules()
+        self.reset_debug_weights()
         pg.init()
         self.screen = pg.display.set_mode(
             (WIDTH, HEIGHT), pg.RESIZABLE
@@ -971,7 +982,7 @@ class Game:
         self.arena = Arena(
             sum(device is not None for device in self.claims), map_type=self.map_type,
             weapons=self.weapons, slow_bombs=self.slow_bombs,
-            npc_difficulty=self.npc_difficulty, drop_rules=self.drop_rules,
+            npc_difficulty=self.npc_difficulty, drop_rules=self.match_drop_rules(),
         )
         for player, device in zip(self.arena.players, self.claims):
             player.human = device is not None
@@ -997,20 +1008,72 @@ class Game:
              NPC_PROFILES[self.npc_difficulty]),
         ]
 
-    def setup_row_rect(self, row):
-        return pg.Rect(200, 204 + row * 84, 600, 74)
+    def reset_debug_weights(self):
+        defaults = dict(self.drop_rules.weights)
+        self.debug_weights = {item: defaults.get(item, 0) for item in PICKUP_LABELS}
 
-    def change_setup_value(self, step):
-        field, _, choices, _ = self.setup_rows()[self.setup_focus]
-        values = [value for value, _ in choices]
-        setattr(self, field, values[(values.index(getattr(self, field)) + step) % len(values)])
+    def match_drop_rules(self):
+        if not self.debug:
+            return self.drop_rules
+        return DropRules(self.drop_rules.chance_percent, tuple(self.debug_weights.items()))
+
+    def toggle_setup_debug(self):
+        self.debug = not self.debug
+        if not self.debug and self.setup_focus >= len(self.setup_rows()):
+            self.setup_focus = 0
+
+    def setup_row_rect(self, row):
+        return pg.Rect(38 if self.debug else 200, 204 + row * 84,
+                       502 if self.debug else 600, 74)
+
+    def debug_weight_rect(self, index):
+        return pg.Rect(572, 266 + index * 39, 374, 35)
+
+    def change_setup_value(self, step, *, confirm=False):
+        rows = self.setup_rows()
+        if self.setup_focus < len(rows):
+            field, _, choices, _ = rows[self.setup_focus]
+            values = [value for value, _ in choices]
+            setattr(self, field, values[(values.index(getattr(self, field)) + step) % len(values)])
+        elif self.debug:
+            index = self.setup_focus - len(rows)
+            if index < len(PICKUP_LABELS):
+                item = tuple(PICKUP_LABELS)[index]
+                self.debug_weights[item] = max(0, self.debug_weights[item] + step)
+            elif confirm:
+                self.reset_debug_weights()
 
     def move_setup_focus(self, direction):
         dx, dy = direction
         if dy:
-            self.setup_focus = (self.setup_focus + dy) % len(self.setup_rows())
+            count = len(self.setup_rows()) + (len(PICKUP_LABELS) + 1 if self.debug else 0)
+            self.setup_focus = (self.setup_focus + dy) % count
         elif dx:
             self.change_setup_value(dx)
+
+    def handle_setup_click(self, click):
+        rows = self.setup_rows()
+        for row in range(len(rows)):
+            rect = self.setup_row_rect(row)
+            if rect.collidepoint(click):
+                self.setup_focus = row
+                minus_x = rect.right - (158 if self.debug else 195)
+                self.change_setup_value(-1 if abs(click[0] - minus_x) <= 20 else 1)
+                return
+        if not self.debug:
+            return
+        for index in range(len(PICKUP_LABELS)):
+            rect = self.debug_weight_rect(index)
+            if rect.collidepoint(click):
+                self.setup_focus = len(rows) + index
+                if abs(click[0] - (rect.right - 102)) <= 16:
+                    self.change_setup_value(-1)
+                elif abs(click[0] - (rect.right - 18)) <= 16:
+                    self.change_setup_value(1)
+                return
+        if RESET_WEIGHTS.collidepoint(click):
+            self.setup_focus = len(rows) + len(PICKUP_LABELS)
+            self.change_setup_value(1, confirm=True)
 
     def poll_setup_pads(self):
         for slot in range(4):
@@ -1114,8 +1177,8 @@ class Game:
             if self.state == "players":
                 click = self.menu_click(e)
                 if key == pg.K_F1:
-                    self.debug = not self.debug
-                    self.notice = "Debug weapons " + ("enabled." if self.debug else "disabled.")
+                    self.toggle_setup_debug()
+                    self.notice = "Debug mode " + ("enabled." if self.debug else "disabled.")
                 elif key == pg.K_SPACE:
                     self.claim("keyboard")
                 elif action == "bomb" and slot is not None:
@@ -1132,17 +1195,14 @@ class Game:
                     self.go_to_lobby()
                 elif key == pg.K_RETURN or action == "pause" or START_BUTTON.collidepoint(click):
                     self.start()
+                elif key == pg.K_F1 or action == "rocket":
+                    self.toggle_setup_debug()
                 elif key in MENU_KEYS:
                     self.move_setup_focus(MENU_KEYS[key])
                 elif key == pg.K_SPACE or action == "bomb":
-                    self.change_setup_value(1)
-                else:
-                    for row in range(len(self.setup_rows())):
-                        rect = self.setup_row_rect(row)
-                        if rect.collidepoint(click):
-                            self.setup_focus = row
-                            self.change_setup_value(-1 if abs(click[0] - (rect.right - 195)) <= 20 else 1)
-                            break
+                    self.change_setup_value(1, confirm=True)
+                elif click != (-1, -1):
+                    self.handle_setup_click(click)
 
             elif self.state == "pause":
                 if key == pg.K_m:
@@ -1321,7 +1381,7 @@ class Game:
         self.draw_menu_button(SETUP_BUTTON, "MATCH SETUP")
         self.draw_hints(610, ("Backspace", "Clear seats"), ("Esc", "Quit"))
         self.text("Unclaimed seats are filled by NPCs.", 500, 645, 24, (143, 161, 187), True)
-        self.text("F1: debug weapons " + ("ON" if self.debug else "OFF"), 500, 670, 20, (143, 161, 187), True)
+        self.text("F1: debug mode " + ("ON" if self.debug else "OFF"), 500, 670, 20, (143, 161, 187), True)
         self.text(self.notice, 500, 704, 24, COLORS[2], True)
 
     def draw_hints(self, y, *groups, center=500):
@@ -1332,7 +1392,7 @@ class Game:
             caption = self.fonts[24].render(label, True, (219, 230, 246))
             keys = []
             for badge in badges:
-                color = {"A": (123, 236, 155), "B": (255, 131, 146), "Menu": COLORS[0],
+                color = {"A": (123, 236, 155), "B": (255, 131, 146), "X": (130, 179, 255), "Menu": COLORS[0],
                          "D-pad": COLORS[0]}.get(badge)
                 glyph = "+" if badge == "D-pad" else badge
                 ink = color or (219, 230, 246)
@@ -1375,16 +1435,52 @@ class Game:
             self.text(title, rect.x + 22, rect.y + 13, 28, COLORS[0] if active else (219, 230, 246))
             self.text(detail, rect.x + 22, rect.y + 44, 20, (169, 188, 208))
             value = dict(choices)[getattr(self, field)]
-            self.text(value, rect.right - 116, rect.y + 26, 28, center=True)
-            self.text("<", rect.right - 195, rect.y + 26, 24, COLORS[0], True)
-            self.text(">", rect.right - 35, rect.y + 26, 24, COLORS[0], True)
+            self.text(value, rect.right - (91 if self.debug else 116), rect.y + 26, 28, center=True)
+            self.text("<", rect.right - (158 if self.debug else 195), rect.y + 26, 24, COLORS[0], True)
+            self.text(">", rect.right - (24 if self.debug else 35), rect.y + 26, 24, COLORS[0], True)
+
+        if self.debug:
+            self.draw_weight_editor()
 
         self.panel(BACK_BUTTON)
         self.draw_hints(BACK_BUTTON.centery, ("B", "Back"), center=BACK_BUTTON.centerx)
         self.draw_menu_button(START_BUTTON, "START GAME")
         self.draw_hints(667, ("D-pad", "Arrows", "Navigate"), ("A", "Space", "Change"))
-        self.draw_hints(704, ("B", "Esc", "Back to lobby"))
+        self.draw_hints(704, ("B", "Esc", "Back to lobby"), ("X", "F1", "Debug " + ("on" if self.debug else "off")))
         self.text(self.notice, 500, 735, 24, COLORS[2], True)
+
+    def draw_weight_editor(self):
+        self.panel(DEBUG_WEIGHT_PANEL, (24, 34, 54), COLORS[2])
+        self.text("CRATE WEIGHTS", 573, 218, 24, COLORS[2])
+        self.text("% of drops", 785, 226, 20, (169, 188, 208), True)
+        self.text("Weight", 886, 226, 20, (169, 188, 208), True)
+        rules = self.match_drop_rules().for_match(special_drop_codes(self.weapons, self.slow_bombs))
+        allowed = "BFS" + special_drop_codes(self.weapons, self.slow_bombs)
+        total = sum(weight for _, weight in rules.weights)
+        pct = rules.chance_percent
+        odds = f"{pct:g}% drop chance" if total and pct else "No eligible drops" if pct else "0% drop chance"
+        self.text(f"{odds}  /  Session only", 573, 243, 20, (169, 188, 208))
+        first = len(self.setup_rows())
+        for index, (item, label) in enumerate(PICKUP_LABELS.items()):
+            rect = self.debug_weight_rect(index)
+            active = self.setup_focus == first + index
+            self.panel(rect, (30, 56, 76) if active else (18, 28, 46),
+                       COLORS[0] if active else (46, 63, 87))
+            icon = art.pickup_icon(item, 23)
+            self.canvas.blit(icon, icon.get_rect(center=(rect.x + 19, rect.centery)))
+            color = (219, 230, 246) if item in allowed else (143, 161, 187)
+            txt = self.fonts[20].render(label, True, color)
+            self.canvas.blit(txt, txt.get_rect(midleft=(rect.x + 37, rect.centery)))
+            weight = self.debug_weights[item]
+            share = f"{weight / total:.1%}" if item in allowed and total and pct else "0%"
+            self.text(share if item in allowed else "OFF", rect.right - 161, rect.centery, 20, color, True)
+            self.text("-", rect.right - 102, rect.centery, 24, COLORS[0], True)
+            self.text(weight, rect.right - 60, rect.centery, 24, color, True)
+            self.text("+", rect.right - 18, rect.centery, 24, COLORS[0], True)
+        reset_focused = self.setup_focus == first + len(PICKUP_LABELS)
+        self.panel(RESET_WEIGHTS, (30, 56, 76) if reset_focused else (18, 28, 46),
+                   COLORS[0] if reset_focused else (46, 63, 87))
+        self.draw_hints(RESET_WEIGHTS.centery, ("A", "Space", "Reset weights"), center=RESET_WEIGHTS.centerx)
 
     def draw_arena(self):
         a = self.arena
@@ -1511,20 +1607,12 @@ class Game:
     def draw_crate_drops(self):
         self.panel((772, 594, 204, 148))
         self.text("CRATE DROPS", 786, 603, 24, COLORS[0])
-        entries = (
-            ("B", "Extra bomb"),
-            ("F", "Longer blast"),
-            ("S", "Speed boost"),
-            ("L", "Laser pistol"),
-            ("R", "Rocket launcher"),
-            ("T", "Slow bomb"),
-        )
         rules = self.arena.drop_rules
         if not rules.chance_percent or not rules.weights:
             self.text("No drops this match", 786, 631, 20, (143, 161, 187))
             return
         enabled = {kind for kind, _ in rules.weights}
-        visible_entries = [(kind, label) for kind, label in entries if kind in enabled]
+        visible_entries = [(kind, label) for kind, label in PICKUP_LABELS.items() if kind in enabled]
         for row, (kind, label) in enumerate(visible_entries):
             cy = 631 + row * 19
             icon = art.pickup_icon(kind, 20)
