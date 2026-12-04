@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import pygame as pg
 
 import arena_art as art
+from crate_drop_rules import DropConfigError, load_drop_rules
 
 COLS, ROWS, TILE = 17, 15, 42
 WIDTH, HEIGHT = 1000, 760
@@ -17,8 +18,6 @@ MOVE_SPEED = 2
 ROCKET_STEP = 0.11
 WEAPON_CHARGES = 2
 WEAPON_ITEMS = "LRT"
-WEAPON_DROP_CHANCE = 0.08
-UPGRADE_DROP_RATES = (("B", 0.26), ("F", 0.19), ("S", 0.08))
 PAD_ACTIONS = ("bomb", "pause", "laser", "rocket")
 PAD_BUTTONS = (0, 7, 1, 2)
 STANDARD_PAD_BUTTONS = {
@@ -93,8 +92,10 @@ class Rocket:
 
 class Arena:
     def __init__(self, humans=1, seed=None, map_type="normal", *,
-                 weapons=True, slow_bombs=True):
+                 weapons=True, slow_bombs=True, drop_rules=None):
         self.enabled_specials = ("LR" if weapons else "") + ("T" if slow_bombs else "")
+        rules = drop_rules if drop_rules is not None else load_drop_rules()
+        self.drop_rules = rules.for_match(self.enabled_specials)
         self.rng = random.Random(seed)
         if map_type == "random":
             # Carve a connected maze before placing destructible boxes.
@@ -353,19 +354,9 @@ class Arena:
         if cell in self.crates:
             self.crates.remove(cell)
             self.award(owner, 50)
-            roll = self.rng.random()
-            if roll < WEAPON_DROP_CHANCE:
-                # Disabled drops become empty, without boosting other drops.
-                item = self.rng.choice(WEAPON_ITEMS)
-                if item in self.enabled_specials:
-                    self.items[cell] = item
-            else:
-                threshold = WEAPON_DROP_CHANCE
-                for item, chance in UPGRADE_DROP_RATES:
-                    threshold += chance
-                    if roll < threshold:
-                        self.items[cell] = item
-                        break
+            item = self.drop_rules.roll(self.rng)
+            if item is not None:
+                self.items[cell] = item
 
     def shoot(self, p, weapon):
         if self.finished or not p.alive or p.weapon_cooldown > 0:
@@ -830,6 +821,7 @@ class Controllers:
 
 class Game:
     def __init__(self):
+        self.drop_rules = load_drop_rules()
         pg.init()
         self.screen = pg.display.set_mode(
             (WIDTH, HEIGHT), pg.RESIZABLE
@@ -851,7 +843,7 @@ class Game:
         self.pad_menu_directions = [(0, 0)] * 4
         self.debug = False
         self.state = "players"
-        self.arena = Arena()
+        self.arena = Arena(drop_rules=self.drop_rules)
         self.running = True
         self.notice = ""
         self.binding = None
@@ -873,7 +865,7 @@ class Game:
             return
         self.arena = Arena(
             sum(device is not None for device in self.claims), map_type=self.map_type,
-            weapons=self.weapons, slow_bombs=self.slow_bombs,
+            weapons=self.weapons, slow_bombs=self.slow_bombs, drop_rules=self.drop_rules,
         )
         for player, device in zip(self.arena.players, self.claims):
             player.human = device is not None
@@ -1418,9 +1410,13 @@ class Game:
             ("R", "Rocket launcher"),
             ("T", "Slow bomb"),
         )
-        enabled = [(kind, label) for kind, label in entries
-                   if kind not in WEAPON_ITEMS or kind in self.arena.enabled_specials]
-        for row, (kind, label) in enumerate(enabled):
+        rules = self.arena.drop_rules
+        if not rules.chance_percent or not rules.weights:
+            self.text("No drops this match", 786, 631, 20, (143, 161, 187))
+            return
+        enabled = {kind for kind, _ in rules.weights}
+        visible_entries = [(kind, label) for kind, label in entries if kind in enabled]
+        for row, (kind, label) in enumerate(visible_entries):
             cy = 631 + row * 19
             icon = art.pickup_icon(kind, 20)
             self.canvas.blit(icon, icon.get_rect(center=(795, cy)))
@@ -1440,4 +1436,7 @@ class Game:
 
 
 if __name__ == "__main__":
-    Game().run()
+    try:
+        Game().run()
+    except DropConfigError as error:
+        raise SystemExit(str(error)) from None
