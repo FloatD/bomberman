@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 import pygame as pg
 
+import arena_art as art
+
 COLS, ROWS, TILE = 17, 15, 42
 WIDTH, HEIGHT = 1000, 760
 OX, OY = 28, 102
@@ -1033,7 +1035,7 @@ class Game:
         )
 
     def draw(self):
-        self.canvas.fill((12, 18, 31))
+        self.canvas.blit(art.backdrop((WIDTH, HEIGHT)), (0, 0))
 
         if self.state in ("players", "controls"):
             self.draw_menu()
@@ -1092,15 +1094,17 @@ class Game:
         pg.display.flip()
 
     def draw_menu(self):
-        self.text("BLAST ARENA", 500, 115, 78, center=True)
+        self.text("BLAST ARENA", 502, 118, 78, (3, 8, 15), True)
+        self.text("BLAST ARENA", 500, 115, 78, (228, 245, 255), True)
+        pg.draw.line(self.canvas, COLORS[0], (336, 156), (664, 156), 2)
         self.text("JOIN THE GAME", 500, 183, 36, center=True)
         self.text("Press Space or controller A to claim the next character", 500, 225, 28, center=True)
         for i, device in enumerate(self.claims):
             rect = pg.Rect(42 + i * 232, 270, 220, 146)
             self.panel(rect, (24, 34, 54), COLORS[i])
             self.text(f"PLAYER {i + 1}", rect.centerx, 300, 28, COLORS[i], True)
-            pg.draw.rect(self.canvas, COLORS[i], (rect.centerx - 20, 321, 40, 48), border_radius=13)
-            pg.draw.rect(self.canvas, (21, 31, 47), (rect.centerx - 14, 330, 28, 15), border_radius=5)
+            icon = art.pilot(COLORS[i], (0, 1), 0, 3)
+            self.canvas.blit(icon, icon.get_rect(center=(rect.centerx, 363)))
             label = "NPC" if device is None else "KEYBOARD" if device == "keyboard" else f"CONTROLLER {device + 1}"
             box = pg.Rect(rect.x, 426, rect.width, 48)
             self.panel(box, (30, 56, 76) if device is not None else (24, 34, 54),
@@ -1127,107 +1131,33 @@ class Game:
             697, 43, 36, COLORS[2], True
         )
 
+        pg.draw.rect(self.canvas, (48, 72, 93), (OX - 3, OY - 3, COLS * TILE + 6, ROWS * TILE + 6), 2, border_radius=5)
         for y in range(ROWS):
             for x in range(COLS):
-                cell = x, y
-                rect = pg.Rect(
-                    OX + x * TILE,
-                    OY + y * TILE,
-                    TILE - 2,
-                    TILE - 2,
-                )
-                floor = (
-                    (24, 39, 52) if (x + y) % 2
-                    else (27, 44, 57)
-                )
-                pg.draw.rect(
-                    self.canvas, floor, rect, border_radius=5
-                )
-
-                if cell in a.walls:
-                    pg.draw.rect(
-                        self.canvas, (55, 72, 92),
-                        rect, border_radius=7
-                    )
-                    pg.draw.line(
-                        self.canvas, (79, 99, 119),
-                        rect.topleft, rect.topright, 3
-                    )
-
-                elif cell in a.crates:
-                    pg.draw.rect(
-                        self.canvas, (145, 94, 57),
-                        rect.inflate(-5, -5), border_radius=5
-                    )
-                    pg.draw.rect(
-                        self.canvas, (199, 142, 82),
-                        rect.inflate(-13, -13),
-                        2, border_radius=3
-                    )
-                    pg.draw.line(
-                        self.canvas, (199, 142, 82),
-                        (rect.left + 9, rect.top + 9),
-                        (rect.right - 9, rect.bottom - 9),
-                        3,
-                    )
-
-                elif cell in a.items and cell not in a.fire:
+                cell = (x, y)
+                left, top = OX + x * TILE, OY + y * TILE
+                kind = "wall" if cell in a.walls else "crate" if cell in a.crates else "floor"
+                self.canvas.blit(art.tile(TILE, kind, (x + y) % 2), (left, top))
+                if kind == "floor" and cell in a.items and cell not in a.fire:
+                    center = (left + TILE // 2, top + TILE // 2)
+                    cx, cy = center
                     item = a.items[cell]
-                    pg.draw.circle(
-                        self.canvas, (53, 92, 99),
-                        rect.center, 17
-                    )
-                    self.text(
-                        item, *rect.center,
-                        28, COLORS[2] if item in WEAPON_ITEMS else COLORS[0], True
-                    )
+                    accent = COLORS[2] if item in WEAPON_ITEMS else COLORS[0]
+                    badge = [(cx, cy - 16), (cx + 16, cy), (cx, cy + 16), (cx - 16, cy)]
+                    pg.draw.polygon(self.canvas, (10, 25, 38), badge)
+                    pg.draw.polygon(self.canvas, accent, badge, 2)
+                    self.text(item, cx, cy, 24, accent, True)
 
         for b in a.bombs:
-            cx = OX + b.pos[0] * TILE + TILE // 2
-            cy = OY + b.pos[1] * TILE + TILE // 2
-            radius = 10 if b.slow else 15 + int(2 * math.sin(b.fuse * 18))
-
-            pg.draw.circle(
-                self.canvas, COLORS[b.owner],
-                (cx, cy), radius + 2
-            )
-            pg.draw.circle(
-                self.canvas, (43, 139, 191) if b.slow else (17, 22, 34),
-                (cx, cy), radius
-            )
-            pg.draw.circle(
-                self.canvas, (101, 116, 136),
-                (cx - 5, cy - 5), 4
-            )
-            if b.slow:
-                pg.draw.circle(self.canvas, (190, 241, 255), (cx, cy), 3)
-            else:
-                pg.draw.line(
-                    self.canvas, COLORS[2],
-                    (cx + 5, cy - 12),
-                    (cx + 10, cy - 21), 3
-                )
+            center = (OX + b.pos[0] * TILE + TILE // 2, OY + b.pos[1] * TILE + TILE // 2)
+            art.bomb(self.canvas, center, COLORS[b.owner], b.fuse, b.slow)
 
         for (x, y), t in a.slow_blast.items():
             center = (OX + x * TILE + TILE // 2, OY + y * TILE + TILE // 2)
             pg.draw.circle(self.canvas, (102, 217, 255), center, 12, 2)
 
         for (x, y), t in a.fire.items():
-            r = pg.Rect(
-                OX + x * TILE + 2,
-                OY + y * TILE + 2,
-                TILE - 6,
-                TILE - 6,
-            )
-            pg.draw.rect(
-                self.canvas,
-                (255, 110 + int(t * 100), 50),
-                r, border_radius=12
-            )
-            pg.draw.rect(
-                self.canvas, (255, 239, 161),
-                r.inflate(-17, -17), border_radius=8
-            )
+            art.blast(self.canvas, a.fire, x, y, t, (OX, OY), TILE)
 
         for start, end, _ in a.beams:
             origin = OX + start[0] * TILE + TILE // 2, OY + start[1] * TILE + TILE // 2
@@ -1257,28 +1187,10 @@ class Game:
             if p.slow_timer > 0:
                 pg.draw.circle(self.canvas, (102, 217, 255), (cx, cy), 20, 3)
 
-            pg.draw.ellipse(
-                self.canvas, (11, 19, 29),
-                (cx - 17, cy + 9, 34, 12)
-            )
-            pg.draw.rect(
-                self.canvas, COLORS[p.number],
-                (cx - 15, cy - 16, 30, 34),
-                border_radius=11
-            )
-            pg.draw.rect(
-                self.canvas, (21, 31, 47),
-                (cx - 11, cy - 8, 22, 12),
-                border_radius=5
-            )
-            pg.draw.circle(
-                self.canvas, (235, 249, 255),
-                (cx - 5, cy - 3), 2
-            )
-            pg.draw.circle(
-                self.canvas, (235, 249, 255),
-                (cx + 5, cy - 3), 2
-            )
+            frame = (pg.time.get_ticks() // 130) % 2 if p.x % 1 or p.y % 1 else 0
+            sprite = art.pilot(COLORS[p.number], p.facing, frame, 2)
+            self.canvas.blit(sprite, sprite.get_rect(center=(cx, cy)))
+
             dx, dy = p.facing
             if p.ability in ("laser", "rocket"):
                 weapon = pg.Surface((32, 24), pg.SRCALPHA)

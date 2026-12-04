@@ -1,0 +1,17 @@
+Blast Arena — visual polish
+The visuals are original Pygame sprites and drawing code. No new dependencies.
+
+Run the included standalone copy from the extracted directory:
+  python3 -m venv venv
+  venv/bin/python -m pip install -r requirements.txt
+  venv/bin/python blast_arena.py
+On Windows use venv\Scripts\python.exe instead of venv/bin/python.
+
+Or apply the patch in a clean clone of FloatD/bomberman:
+  git switch -c feat/visual-polish
+  git apply --check /path/to/visual-polish.patch
+  git apply /path/to/visual-polish.patch
+
+The patch was checked against the revision in BASE-COMMIT.txt.
+Menus and both arena variants were exercised headlessly; physical controllers
+still need a playtest. No gameplay or input behavior was changed.
