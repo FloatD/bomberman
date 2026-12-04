@@ -1152,13 +1152,8 @@ class Game:
                 self.canvas.blit(art.tile(TILE, kind, (x + y) % 2), (left, top))
                 if kind == "floor" and cell in a.items and cell not in a.fire:
                     center = (left + TILE // 2, top + TILE // 2)
-                    cx, cy = center
-                    item = a.items[cell]
-                    accent = COLORS[2] if item in WEAPON_ITEMS else COLORS[0]
-                    badge = [(cx, cy - 16), (cx + 16, cy), (cx, cy + 16), (cx - 16, cy)]
-                    pg.draw.polygon(self.canvas, (10, 25, 38), badge)
-                    pg.draw.polygon(self.canvas, accent, badge, 2)
-                    self.text(item, cx, cy, 24, accent, True)
+                    icon = art.pickup_icon(a.items[cell], TILE - 4)
+                    self.canvas.blit(icon, icon.get_rect(center=center))
 
         for b in a.bombs:
             center = (OX + b.pos[0] * TILE + TILE // 2, OY + b.pos[1] * TILE + TILE // 2)
