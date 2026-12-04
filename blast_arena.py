@@ -1246,17 +1246,30 @@ class Game:
                     788, top + 72, 20, (143, 161, 187)
                 )
 
-        self.text("CRATE DROPS", 782, 609, 24, COLORS[0])
-        self.text("B  Extra bomb", 782, 635, 20)
-        self.text("F  Longer blast", 782, 656, 20)
-        self.text("S  Faster steps", 782, 677, 20)
-        self.text("L  Laser (2 charges)", 782, 698, 20, COLORS[2])
-        self.text("R Rocket   T Slow mine", 782, 719, 20, COLORS[2])
+        self.draw_crate_drops()
         self.text(
             ("DEBUG: 1 bomb  2 laser  3 rocket  4 slow  |  X cycles" if self.debug
              else "Space / A: use ability     P / Start: pause     F1: debug"),
             30, 736, 20, (143, 161, 187)
         )
+
+    def draw_crate_drops(self):
+        self.panel((772, 594, 204, 148))
+        self.text("CRATE DROPS", 786, 603, 24, COLORS[0])
+        entries = (
+            ("B", "Extra bomb"),
+            ("F", "Longer blast"),
+            ("S", "Speed boost"),
+            ("L", "Laser pistol"),
+            ("R", "Rocket launcher"),
+            ("T", "Slow bomb"),
+        )
+        for row, (kind, label) in enumerate(entries):
+            cy = 631 + row * 19
+            icon = art.pickup_icon(kind, 20)
+            self.canvas.blit(icon, icon.get_rect(center=(795, cy)))
+            txt = self.fonts[20].render(label, True, (219, 230, 246))
+            self.canvas.blit(txt, txt.get_rect(midleft=(812, cy)))
 
     def run(self):
         clock = pg.time.Clock()
