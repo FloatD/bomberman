@@ -17,8 +17,8 @@ MOVE_SPEED = 2
 ROCKET_STEP = 0.11
 WEAPON_CHARGES = 2
 WEAPON_ITEMS = "LRT"
-WEAPON_DROP_CHANCE = 0.40
-UPGRADE_DROP_CHANCE = 0.21
+WEAPON_DROP_CHANCE = 0.08
+UPGRADE_DROP_RATES = (("B", 0.26), ("F", 0.19), ("S", 0.08))
 PAD_ACTIONS = ("bomb", "pause", "laser", "rocket")
 PAD_BUTTONS = (0, 7, 1, 2)
 MENU_CHOICES = (pg.Rect(135, 260, 350, 135), pg.Rect(515, 260, 350, 135))
@@ -148,6 +148,7 @@ class Arena:
         self.rockets = []
         self.beams = []
         self.fire = {}
+        self.blast_visuals = []
         self.fire_owner = {}
         self.slow_blast = {}
         self.slow_owner = {}
@@ -341,8 +342,13 @@ class Arena:
             roll = self.rng.random()
             if roll < WEAPON_DROP_CHANCE:
                 self.items[cell] = self.rng.choice(WEAPON_ITEMS)
-            elif roll < WEAPON_DROP_CHANCE + UPGRADE_DROP_CHANCE:
-                self.items[cell] = self.rng.choice("BFS")
+            else:
+                threshold = WEAPON_DROP_CHANCE
+                for item, chance in UPGRADE_DROP_RATES:
+                    threshold += chance
+                    if roll < threshold:
+                        self.items[cell] = item
+                        break
 
     def shoot(self, p, weapon):
         if self.finished or not p.alive or p.weapon_cooldown > 0:
@@ -382,8 +388,10 @@ class Arena:
             return self.place(p)
         self.shoot(p, p.ability)
 
-    def explode(self, pos, power, slow=False, owner=None):
+    def explode(self, pos, power, slow=False, owner=None, *, planted=True):
         cells = {pos} if slow else self.rays(pos, power)
+        if not slow:
+            self.blast_visuals.append((pos, frozenset(cells), 0.65, planted))
         for cell in cells:
             if slow:
                 self.slow_blast[cell] = 0.65
@@ -414,14 +422,14 @@ class Arena:
             while rocket.step_timer <= 0:
                 cell = rocket.pos[0] + dx, rocket.pos[1] + dy
                 if cell in self.walls or cell in self.crates:
-                    self.explode(rocket.pos, STARTER_POWER, owner=rocket.owner)
+                    self.explode(rocket.pos, STARTER_POWER, owner=rocket.owner, planted=False)
                     break
                 rocket.pos = cell
                 if any(b.pos == cell and not b.slow for b in self.bombs):
-                    self.explode(cell, STARTER_POWER, owner=rocket.owner)
+                    self.explode(cell, STARTER_POWER, owner=rocket.owner, planted=False)
                     break
                 if any(p.alive and p.pos == cell for p in self.players):
-                    self.explode(cell, STARTER_POWER, owner=rocket.owner)
+                    self.explode(cell, STARTER_POWER, owner=rocket.owner, planted=False)
                     break
                 rocket.step_timer += ROCKET_STEP
             else:
@@ -444,7 +452,7 @@ class Arena:
                         hit = player
                         break
                 if hit:
-                    self.explode(hit.pos, STARTER_POWER, owner=rocket.owner)
+                    self.explode(hit.pos, STARTER_POWER, owner=rocket.owner, planted=False)
                 else:
                     active.append(rocket)
         self.rockets = active
@@ -636,6 +644,10 @@ class Arena:
         self.fire = {
             c: t - dt for c, t in self.fire.items() if t > dt
         }
+        self.blast_visuals = [
+            (pos, cells, t - dt, planted)
+            for pos, cells, t, planted in self.blast_visuals if t > dt
+        ]
         self.slow_blast = {c: t - dt for c, t in self.slow_blast.items() if t > dt}
         self.fire_owner = {c: owner for c, owner in self.fire_owner.items() if c in self.fire}
         self.slow_owner = {c: owner for c, owner in self.slow_owner.items() if c in self.slow_blast}
@@ -1096,7 +1108,7 @@ class Game:
     def draw_menu(self):
         self.text("BLAST ARENA", 502, 118, 78, (3, 8, 15), True)
         self.text("BLAST ARENA", 500, 115, 78, (228, 245, 255), True)
-        pg.draw.line(self.canvas, COLORS[0], (336, 156), (664, 156), 2)
+        pg.draw.rect(self.canvas, COLORS[0], (336, 155, 328, 3), border_radius=2)
         self.text("JOIN THE GAME", 500, 183, 36, center=True)
         self.text("Press Space or controller A to claim the next character", 500, 225, 28, center=True)
         for i, device in enumerate(self.claims):
@@ -1156,8 +1168,7 @@ class Game:
             center = (OX + x * TILE + TILE // 2, OY + y * TILE + TILE // 2)
             pg.draw.circle(self.canvas, (102, 217, 255), center, 12, 2)
 
-        for (x, y), t in a.fire.items():
-            art.blast(self.canvas, a.fire, x, y, t, (OX, OY), TILE)
+        art.draw_blasts(self.canvas, a.blast_visuals, (OX, OY), TILE)
 
         for start, end, _ in a.beams:
             origin = OX + start[0] * TILE + TILE // 2, OY + start[1] * TILE + TILE // 2

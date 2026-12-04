@@ -61,30 +61,45 @@ def tile(size, kind, alternate):
 
 @lru_cache(maxsize=128)
 def pilot(color, facing, frame, scale):
-    s = pg.Surface((24, 24), pg.SRCALPHA)
+    """Draw a smooth vector-style helmet; face and footwear move independently."""
+    p = pg.Surface((120, 120), pg.SRCALPHA)
     dark = mix(color, INK, .63)
-    light = mix(color, (255, 255, 245), .47)
+    edge = mix(color, INK, .25)
+    shine = mix(color, (245, 253, 255), .66)
     dx, dy = facing
-    pg.draw.ellipse(s, (4, 9, 15, 145), (2, 19, 20, 4))
-    pg.draw.rect(s, INK, (5, 10, 14, 11), border_radius=3)
-    pg.draw.rect(s, dark, (7, 11, 10, 8), border_radius=2)
-    pg.draw.rect(s, color, (9, 13, 6, 4), border_radius=1)
-    for x, y in ((5, 18 - frame), (14, 17 + frame)):
-        pg.draw.rect(s, INK, (x, y, 5, 4), border_radius=1)
-        pg.draw.line(s, light, (x + 1, y + 1), (x + 3, y + 1))
-    pg.draw.polygon(s, INK, [(3, 5), (7, 1), (17, 1), (21, 5), (21, 12), (17, 15), (7, 15), (3, 12)])
-    pg.draw.polygon(s, dark, [(4, 6), (8, 2), (16, 2), (20, 6), (20, 11), (16, 14), (8, 14), (4, 11)])
-    pg.draw.lines(s, color, False, [(4, 6), (8, 2), (16, 2), (20, 6)], 2)
-    pg.draw.line(s, light, (8, 3), (15, 3))
+    pg.draw.ellipse(p, (5, 11, 23, 140), (14, 96, 92, 17))
+
+    for x, lift in ((29, frame * 6), (64, 6 - frame * 6)):
+        r = (x, 84 - lift, 28, 22)
+        pg.draw.rect(p, INK, r, border_radius=10)
+        pg.draw.rect(p, dark, (x + 3, 86 - lift, 22, 14), border_radius=6)
+        pg.draw.line(p, edge, (x + 7, 95 - lift), (x + 19, 95 - lift), 3)
+    pg.draw.rect(p, INK, (27, 52, 66, 45), border_radius=20)
+    pg.draw.rect(p, dark, (32, 57, 56, 35), border_radius=17)
+    pg.draw.rect(p, edge, (42, 72, 36, 16), border_radius=6)
+    pg.draw.rect(p, shine, (55, 76, 11, 5), border_radius=2)
+
+    for x in (20, 85):
+        pg.draw.rect(p, INK, (x, 36, 15, 23), border_radius=7)
+        pg.draw.rect(p, dark, (x + 2, 39, 11, 16), border_radius=5)
+    pg.draw.rect(p, INK, (24, 11, 72, 62), border_radius=28)
+    pg.draw.rect(p, edge, (28, 15, 64, 54), border_radius=26)
+    pg.draw.rect(p, color, (30, 17, 60, 42), border_radius=21)
+    pg.draw.arc(p, shine, (35, 20, 50, 37), .42, 2.7, 3)
+
     if dy < 0:
-        pg.draw.rect(s, color, (9, 6, 6, 5), border_radius=1)
-        pg.draw.line(s, light, (10, 7), (13, 7))
+        pg.draw.rect(p, INK, (44, 37, 32, 22), border_radius=7)
+        pg.draw.rect(p, dark, (47, 40, 26, 16), border_radius=5)
+        for y in (45, 50):
+            pg.draw.line(p, shine, (52, y), (68, y), 2)
     else:
-        vx = 7 + dx * 2
-        pg.draw.rect(s, (6, 16, 29), (vx, 6, 10, 5), border_radius=2)
-        pg.draw.line(s, light, (vx + 2, 7), (vx + 7, 7))
-        pg.draw.line(s, color, (vx + 3, 9), (vx + 7, 9))
-    return pg.transform.scale(s, (24 * scale, 24 * scale))
+        vx = 37 + dx * 8
+        pg.draw.rect(p, INK, (vx, 36, 46, 22), border_radius=11)
+        pg.draw.rect(p, (24, 45, 65), (vx + 3, 39, 40, 16), border_radius=8)
+        pg.draw.aaline(p, (72, 110, 142), (vx + 9, 41), (vx + 37, 41))
+        eye = vx + 20 + dx * 5
+        pg.draw.rect(p, shine, (eye - 7, 46, 15, 4), border_radius=2)
+    return pg.transform.smoothscale(p, (24 * scale, 24 * scale))
 
 
 def bomb(screen, center, color, fuse, slow):
@@ -103,21 +118,51 @@ def bomb(screen, center, color, fuse, slow):
         pg.draw.circle(screen, (255, 247, 207), (x + 10, y - 18), 1)
 
 
-def blast(screen, cells, x, y, t, offset, size):
-    cx = offset[0] + x * size + size // 2
-    cy = offset[1] + y * size + size // 2
-    strength = max(0.0, min(1.0, t * 5))
-    outer = mix((140, 50, 39), (255, 111, 48), strength)
-    core = mix(AMBER, (255, 248, 208), strength)
-    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-        if (x + dx, y + dy) in cells:
-            target = (cx + dx * (size // 2 + 1), cy + dy * (size // 2 + 1))
-            pg.draw.line(screen, outer, (cx, cy), target, 19)
-            pg.draw.line(screen, core, (cx, cy), target, 7)
-    pg.draw.circle(screen, outer, (cx, cy), 14)
-    pg.draw.polygon(screen, core, [(cx, cy - 13), (cx + 11, cy), (cx, cy + 13), (cx - 11, cy)])
-    pg.draw.circle(screen, (255, 246, 216), (cx, cy), 4)
-    for i in range(3):
-        angle = (x * 7 + y * 5 + i * 2.094)
-        d = 13 + round((1 - strength) * 5)
-        pg.draw.circle(screen, AMBER, (round(cx + d * math.cos(angle)), round(cy + d * math.sin(angle))), 1)
+@lru_cache(maxsize=24)
+def blast_core(strength):
+    """Antialiased disc, used only at an actual planted bomb's origin."""
+    layer = pg.Surface((156, 156), pg.SRCALPHA)
+    pg.draw.circle(layer, mix((188, 60, 25), (255, 119, 49), strength), (78, 78), 69)
+    pg.draw.circle(layer, mix((244, 115, 48), AMBER, strength), (78, 78), 52)
+    pg.draw.circle(layer, mix(AMBER, (255, 247, 215), strength), (78, 78), 34)
+    return pg.transform.smoothscale(layer, (39, 39))
+
+
+def draw_blasts(screen, visuals, offset, size):
+    """Draw actual rays in layers, without round caps or per-tile nodes."""
+    arms = []
+    cores = []
+    for (x, y), cells, t, planted in visuals:
+        cx = offset[0] + x * size + size // 2
+        cy = offset[1] + y * size + size // 2
+        strength = max(0.0, min(1.0, t * 5))
+        outer = mix((140, 50, 39), (255, 111, 48), strength)
+        inner = mix(AMBER, (255, 248, 208), strength)
+        endpoints = []
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            n = 0
+            while (x + dx * (n + 1), y + dy * (n + 1)) in cells:
+                n += 1
+            if n:
+                distance = n * size + size // 2 - 3
+                endpoints.append((cx + dx * distance, cy + dy * distance))
+        if not endpoints and not planted:
+            endpoints = [(cx - 9, cy), (cx + 9, cy)]
+        half_width = 6 + round(3 * strength)
+        for ex, ey in endpoints:
+            if cx == ex:
+                rect = pg.Rect(cx - half_width, min(cy, ey), 2 * half_width + 1, abs(ey - cy) + 1)
+                core = rect.inflate(-2 * (half_width - 2), 0)
+            else:
+                rect = pg.Rect(min(cx, ex), cy - half_width, abs(ex - cx) + 1, 2 * half_width + 1)
+                core = rect.inflate(0, -2 * (half_width - 2))
+            arms.append((outer, inner, rect, core))
+        if planted:
+            cores.append(((cx, cy), round(strength * 16) / 16))
+    for outer, _, rect, _ in arms:
+        pg.draw.rect(screen, outer, rect)
+    for _, inner, _, core in arms:
+        pg.draw.rect(screen, inner, core)
+    for center, strength in cores:
+        sprite = blast_core(strength)
+        screen.blit(sprite, sprite.get_rect(center=center))
