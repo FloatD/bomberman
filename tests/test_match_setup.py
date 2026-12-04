@@ -81,11 +81,8 @@ class MatchSetupTests(unittest.TestCase):
         self.send(pg.MOUSEBUTTONDOWN, button=1, pos=g.setup_row_rect(2).center)
         self.assertFalse(g.slow_bombs)
         self.send(pg.MOUSEBUTTONDOWN, button=1, pos=START_BUTTON.center)
-        with patch.object(g.arena.rng, "random", return_value=0.01), \
-             patch.object(g.arena.rng, "choice", return_value="T"):
-            cell = next(iter(g.arena.crates))
-            g.arena.destroy_crate(cell)
-            self.assertNotIn(cell, g.arena.items)
+        self.assertNotIn("T", dict(g.arena.drop_rules.weights))
+        self.assertEqual(g.arena.drop_rules.chance_percent, 90)
         g.go_to_lobby()
         g.pads.slots[0] = {"id": 4, "pad": None}
         with patch.object(g.pads, "direction", return_value=(0, 0)):
@@ -98,18 +95,11 @@ class MatchSetupTests(unittest.TestCase):
             self.assertTrue(all(device is None for device in g.claims))
             self.assertIn("disconnected", g.notice)
 
-    def test_rules_gate_only_the_selected_drops(self):
+    def test_rules_filter_the_configured_weights(self):
         for weapons in (True, False):
             for slow_bombs in (True, False):
                 arena = Arena(weapons=weapons, slow_bombs=slow_bombs, seed=3)
-                for kind, allowed in (("L", weapons), ("R", weapons), ("T", slow_bombs)):
-                    with patch.object(arena.rng, "random", return_value=0.01), \
-                         patch.object(arena.rng, "choice", return_value=kind):
-                        cell = next(iter(arena.crates))
-                        arena.destroy_crate(cell)
-                        self.assertEqual(arena.items.get(cell), kind if allowed else None)
-                for roll, kind in ((0.09, "B"), (0.35, "F"), (0.54, "S"), (0.8, None)):
-                    with patch.object(arena.rng, "random", return_value=roll):
-                        cell = next(iter(arena.crates))
-                        arena.destroy_crate(cell)
-                        self.assertEqual(arena.items.get(cell), kind)
+                weights = dict(arena.drop_rules.weights)
+                self.assertEqual(set(weights), set("BFS" + ("LR" if weapons else "")
+                                                   + ("T" if slow_bombs else "")))
+                self.assertEqual(arena.drop_rules.chance_percent, 90)

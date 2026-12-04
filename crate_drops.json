@@ -1,0 +1,11 @@
+{
+  "drop_chance_percent": 90,
+  "weights": {
+    "extra_bomb": 10,
+    "stronger_explosion": 10,
+    "boots": 10,
+    "laser": 4,
+    "rocket_launcher": 4,
+    "slow_bomb": 10
+  }
+}
