@@ -1,0 +1,1356 @@
+"""Blast Arena — local multiplayer Pygame arcade game."""
+import math
+import random
+from collections import deque
+from dataclasses import dataclass
+
+import pygame as pg
+
+COLS, ROWS, TILE = 17, 15, 42
+WIDTH, HEIGHT = 1000, 760
+OX, OY = 28, 102
+DIRS = [(0, -1), (0, 1), (-1, 0), (1, 0)]
+STARTER_POWER = 1
+MOVE_SPEED = 2
+ROCKET_STEP = 0.11
+WEAPON_CHARGES = 2
+WEAPON_ITEMS = "LRT"
+WEAPON_DROP_CHANCE = 0.40
+UPGRADE_DROP_CHANCE = 0.21
+PAD_ACTIONS = ("bomb", "pause", "laser", "rocket")
+PAD_BUTTONS = (0, 7, 1, 2)
+MENU_CHOICES = (pg.Rect(135, 260, 350, 135), pg.Rect(515, 260, 350, 135))
+START_BUTTON = pg.Rect(340, 510, 320, 56)
+COLORS = [
+    (73, 220, 255),
+    (255, 107, 173),
+    (255, 199, 82),
+    (163, 131, 255),
+]
+SPAWNS = [(1, 1), (COLS - 2, ROWS - 2), (COLS - 2, 1), (1, ROWS - 2)]
+
+
+@dataclass
+class Player:
+    x: float
+    y: float
+    number: int
+    human: bool
+    alive: bool = True
+    capacity: int = 1
+    power: int = STARTER_POWER
+    speed: int = 0
+    move_target: tuple = None
+    think: float = 0
+    facing: tuple = (1, 0)
+    weapon_cooldown: float = 0
+    ability: str = "bomb"
+    charges: int = 0
+    slow_timer: float = 0
+    score: int = 0
+
+    @property
+    def pos(self):
+        return math.floor(self.x + 0.5), math.floor(self.y + 0.5)
+
+    @property
+    def move_speed(self):
+        return (MOVE_SPEED + 0.34 * self.speed) * (0.25 if self.slow_timer > 0 else 1)
+
+
+@dataclass
+class Bomb:
+    pos: tuple
+    owner: int
+    power: int
+    fuse: float = 2.5
+    slow: bool = False
+    noticed_by: frozenset = frozenset()
+
+
+@dataclass
+class Rocket:
+    pos: tuple
+    direction: tuple
+    step_timer: float = ROCKET_STEP
+    owner: int = -1
+    origin: tuple = None
+
+
+class Arena:
+    def __init__(self, humans=1, seed=None, map_type="normal"):
+        self.rng = random.Random(seed)
+        if map_type == "random":
+            # Carve a connected maze before placing destructible boxes.
+            self.walls = {(x, y) for y in range(ROWS) for x in range(COLS)}
+            stack = [(1, 1)]
+            self.walls.remove((1, 1))
+            while stack:
+                x, y = stack[-1]
+                options = [(x + 2 * dx, y + 2 * dy, dx, dy) for dx, dy in DIRS
+                           if 0 < x + 2 * dx < COLS - 1
+                           and 0 < y + 2 * dy < ROWS - 1
+                           and (x + 2 * dx, y + 2 * dy) in self.walls]
+                if not options:
+                    stack.pop()
+                    continue
+                nx, ny, dx, dy = self.rng.choice(options)
+                self.walls.remove((x + dx, y + dy))
+                self.walls.remove((nx, ny))
+                stack.append((nx, ny))
+        else:
+            self.walls = {
+                (x, y) for y in range(ROWS) for x in range(COLS)
+                if x in (0, COLS - 1) or y in (0, ROWS - 1)
+                or (x % 2 == 0 and y % 2 == 0)
+            }
+
+        clear = set()
+        for x, y in SPAWNS:
+            clear.update([
+                (x, y),
+                (x + (1 if x == 1 else -1), y),
+                (x, y + (1 if y == 1 else -1)),
+            ])
+
+        self.walls.difference_update(clear)
+
+        if map_type == "random":
+            # Carve a loop through the four corner regions. Each spawn can
+            # reach the others without passing through a third spawn tile.
+            for x in range(1, COLS - 1):
+                self.walls.discard((x, 3))
+                self.walls.discard((x, ROWS - 4))
+            for y in range(1, ROWS - 1):
+                self.walls.discard((3, y))
+                self.walls.discard((COLS - 4, y))
+            for x, y in SPAWNS:
+                dx = 1 if x == 1 else -1
+                self.walls.discard((x + dx, y))
+                self.walls.discard((x + 2 * dx, y))
+
+        self.crates = {
+            (x, y)
+            for y in range(1, ROWS - 1)
+            for x in range(1, COLS - 1)
+            if (x, y) not in self.walls | clear
+            and self.rng.random() < (0.35 if map_type == "random" else 0.66)
+        }
+
+        self.players = [
+            Player(x, y, i, i < humans, facing=(1 if x == 1 else -1, 0))
+            for i, (x, y) in enumerate(SPAWNS)
+        ]
+        self.human_count = humans
+        self.bombs = []
+        self.rockets = []
+        self.beams = []
+        self.fire = {}
+        self.fire_owner = {}
+        self.slow_blast = {}
+        self.slow_owner = {}
+        self.slow_scored = {}
+        self.items = {}
+        self.time = 180.0
+        self.finished = False
+        self.result = ""
+
+    def rays(self, pos, power):
+        cells = {pos}
+        for dx, dy in DIRS:
+            for step in range(1, power + 1):
+                cell = pos[0] + dx * step, pos[1] + dy * step
+                if cell in self.walls:
+                    break
+                cells.add(cell)
+                if cell in self.crates:
+                    break
+        return cells
+
+    def danger(self, extra=None, observer=None):
+        cells = set(self.fire)
+        for b in self.bombs + ([extra] if extra else []):
+            if b.slow:
+                if observer is not None and (observer.number == b.owner or
+                                             observer.number in b.noticed_by):
+                    cells.add(b.pos)
+            else:
+                cells.update(self.rays(b.pos, b.power))
+        for rocket in self.rockets:
+            cells.update(self.rocket_danger(rocket.pos, rocket.direction))
+        return cells
+
+    def rocket_danger(self, origin, direction, ignore_player=None):
+        """Cells a rocket could hit, including blasts if something crosses its path."""
+        danger = set()
+        x, y = origin
+        dx, dy = direction
+        previous = origin
+        first = True
+        while True:
+            cell = x + dx, y + dy
+            if cell in self.walls or cell in self.crates:
+                danger.update(self.rays(previous, STARTER_POWER))
+                break
+            occupied = (any(b.pos == cell and not b.slow for b in self.bombs) or
+                        any(p.alive and p is not ignore_player and p.pos == cell
+                            for p in self.players))
+            if not first or occupied:
+                danger.update(self.rays(cell, STARTER_POWER))
+            if occupied:
+                break
+            previous = cell
+            x, y = cell
+            first = False
+        # Account for bombs that the rocket or its explosion could set off.
+        remaining = list(self.bombs)
+        while True:
+            triggered = [b for b in remaining if b.pos in danger]
+            if not triggered:
+                break
+            for bomb in triggered:
+                if not bomb.slow:
+                    danger.update(self.rays(bomb.pos, bomb.power))
+                remaining.remove(bomb)
+        return danger
+
+    def walkable(self, cell):
+        return (
+            0 <= cell[0] < COLS
+            and 0 <= cell[1] < ROWS
+            and cell not in self.walls
+            and cell not in self.crates
+            and all(b.pos != cell or b.slow for b in self.bombs)
+        )
+
+    def move(self, p, direction, dt):
+        if direction == (0, 0):
+            return
+
+        dx, dy = direction
+        if p.move_target is not None:
+            target_x, target_y = p.move_target
+            # A reversal stays on the same centerline. A turn waits for the intersection.
+            if dx * (target_x - p.x) < 0:
+                p.move_target = target_x + dx, target_y
+            elif dy * (target_y - p.y) < 0:
+                p.move_target = target_x, target_y + dy
+
+        distance = p.move_speed * dt
+        while distance > 0 and p.alive:
+            if p.move_target is None:
+                x, y = p.pos
+                target = x + dx, y + dy
+                if not self.walkable(target):
+                    p.facing = direction
+                    return
+                p.move_target = target
+
+            target_x, target_y = p.move_target
+            p.facing = (
+                (1 if target_x > p.x else -1, 0) if target_x != p.x
+                else (0, 1 if target_y > p.y else -1)
+            )
+            distance = self.advance_move(p, distance)
+
+    def advance_move(self, p, distance):
+        cell = p.pos
+        blocked = p.move_target != cell and not self.walkable(p.move_target)
+        if blocked:
+            p.move_target = cell
+
+        target_x, target_y = p.move_target
+        dx, dy = target_x - p.x, target_y - p.y
+        remaining = abs(dx) + abs(dy)
+        if distance >= remaining:
+            p.x, p.y = float(target_x), float(target_y)
+            p.move_target = None
+        elif dx:
+            p.x += math.copysign(distance, dx)
+        else:
+            p.y += math.copysign(distance, dy)
+
+        if p.pos != cell:
+            self.collect_item(p)
+            for bomb in self.bombs:
+                if bomb.slow and bomb.pos == p.pos:
+                    bomb.fuse = 0
+            if p.pos in self.fire:
+                self.eliminate(p, self.fire_owner.get(p.pos))
+            if p.pos in self.slow_blast:
+                self.apply_slow(p, p.pos)
+
+        return 0 if blocked else max(0, distance - remaining)
+
+    def collect_item(self, p):
+        item = self.items.pop(p.pos, None)
+        if item == "B":
+            p.capacity = min(5, p.capacity + 1)
+        elif item == "F":
+            p.power = min(8, p.power + 1)
+        elif item == "S":
+            p.speed = min(4, p.speed + 1)
+        elif item is not None and item in WEAPON_ITEMS:
+            p.ability = {"L": "laser", "R": "rocket", "T": "slow bomb"}[item]
+            p.charges = WEAPON_CHARGES
+
+    def place(self, p):
+        if (
+            not p.alive or p.ability not in ("bomb", "slow bomb")
+            or any(b.pos == p.pos for b in self.bombs)
+            or (p.ability == "bomb" and
+                sum(b.owner == p.number and not b.slow for b in self.bombs) >= p.capacity)
+        ):
+            return False
+
+        slow = p.ability == "slow bomb"
+        noticed = frozenset(q.number for q in self.players
+                            if not q.human and self.rng.random() < 0.5) if slow else frozenset()
+        self.bombs.append(Bomb(p.pos, p.number, p.power, slow=slow, noticed_by=noticed))
+        if slow:
+            p.charges -= 1
+            if p.charges <= 0:
+                p.ability = "bomb"
+        return True
+
+    def award(self, owner, points):
+        if owner is not None and 0 <= owner < len(self.players):
+            self.players[owner].score += points
+
+    def eliminate(self, player, owner):
+        if player.alive:
+            player.alive = False
+            if owner != player.number:
+                self.award(owner, 1000)
+
+    def apply_slow(self, player, cell):
+        player.slow_timer = 5.0
+        scored = self.slow_scored[cell]
+        if player.number not in scored:
+            scored.add(player.number)
+            owner = self.slow_owner.get(cell)
+            if owner != player.number:
+                self.award(owner, 100)
+
+    def destroy_crate(self, cell, owner=None):
+        if cell in self.crates:
+            self.crates.remove(cell)
+            self.award(owner, 50)
+            roll = self.rng.random()
+            if roll < WEAPON_DROP_CHANCE:
+                self.items[cell] = self.rng.choice(WEAPON_ITEMS)
+            elif roll < WEAPON_DROP_CHANCE + UPGRADE_DROP_CHANCE:
+                self.items[cell] = self.rng.choice("BFS")
+
+    def shoot(self, p, weapon):
+        if self.finished or not p.alive or p.weapon_cooldown > 0:
+            return
+
+        if weapon != p.ability or p.charges <= 0:
+            return
+        if weapon == "rocket":
+            p.charges -= 1
+            self.rockets.append(Rocket(p.pos, p.facing, owner=p.number, origin=p.pos))
+            p.weapon_cooldown = 0.8
+        elif weapon == "laser":
+            p.charges -= 1
+            dx, dy = p.facing
+            x, y = p.pos
+            while True:
+                x, y = x + dx, y + dy
+                cell = x, y
+                if cell in self.walls:
+                    break
+                if cell in self.crates:
+                    self.destroy_crate(cell, p.number)
+                    break
+                for bomb in self.bombs:
+                    if bomb.pos == cell:
+                        bomb.fuse = 0
+                for opponent in self.players:
+                    if opponent.alive and opponent.pos == cell:
+                        self.eliminate(opponent, p.number)
+            self.beams.append((p.pos, cell, 0.14))
+            p.weapon_cooldown = 0.45
+        if p.charges == 0:
+            p.ability = "bomb"
+
+    def use_ability(self, p):
+        if p.ability in ("bomb", "slow bomb"):
+            return self.place(p)
+        self.shoot(p, p.ability)
+
+    def explode(self, pos, power, slow=False, owner=None):
+        cells = {pos} if slow else self.rays(pos, power)
+        for cell in cells:
+            if slow:
+                self.slow_blast[cell] = 0.65
+                self.slow_owner[cell] = owner
+                self.slow_scored[cell] = set()
+            else:
+                self.items.pop(cell, None)
+                self.destroy_crate(cell, owner)
+                self.fire[cell] = 0.65
+                self.fire_owner[cell] = owner
+        if slow:
+            for player in self.players:
+                if player.alive and player.pos in cells:
+                    self.apply_slow(player, player.pos)
+        else:
+            for player in self.players:
+                if player.alive and player.pos in cells:
+                    self.eliminate(player, owner)
+        return cells
+
+    def update_rockets(self, dt, previous_positions=None):
+        active = []
+        for rocket in self.rockets:
+            dx, dy = rocket.direction
+            progress = 1 - rocket.step_timer / ROCKET_STEP
+            start = (rocket.pos[0] + dx * progress, rocket.pos[1] + dy * progress)
+            rocket.step_timer -= dt
+            while rocket.step_timer <= 0:
+                cell = rocket.pos[0] + dx, rocket.pos[1] + dy
+                if cell in self.walls or cell in self.crates:
+                    self.explode(rocket.pos, STARTER_POWER, owner=rocket.owner)
+                    break
+                rocket.pos = cell
+                if any(b.pos == cell and not b.slow for b in self.bombs):
+                    self.explode(cell, STARTER_POWER, owner=rocket.owner)
+                    break
+                if any(p.alive and p.pos == cell for p in self.players):
+                    self.explode(cell, STARTER_POWER, owner=rocket.owner)
+                    break
+                rocket.step_timer += ROCKET_STEP
+            else:
+                progress = 1 - rocket.step_timer / ROCKET_STEP
+                end = (rocket.pos[0] + dx * progress, rocket.pos[1] + dy * progress)
+                hit = None
+                for player in self.players:
+                    if not player.alive:
+                        continue
+                    if player.number == rocket.owner and rocket.pos == rocket.origin:
+                        continue
+                    old = (previous_positions or {}).get(player.number, (player.x, player.y))
+                    # Check the closest approach of the moving rocket and player.
+                    rx, ry = start[0] - old[0], start[1] - old[1]
+                    vx = (end[0] - start[0]) - (player.x - old[0])
+                    vy = (end[1] - start[1]) - (player.y - old[1])
+                    speed_sq = vx * vx + vy * vy
+                    t = max(0, min(1, -(rx * vx + ry * vy) / speed_sq)) if speed_sq else 0
+                    if (rx + t * vx) ** 2 + (ry + t * vy) ** 2 <= 0.45 ** 2:
+                        hit = player
+                        break
+                if hit:
+                    self.explode(hit.pos, STARTER_POWER, owner=rocket.owner)
+                else:
+                    active.append(rocket)
+        self.rockets = active
+
+    def escape(self, start, danger):
+        queue = deque([(start, [])])
+        seen = {start}
+
+        while queue:
+            cell, route = queue.popleft()
+            if cell not in danger:
+                return route
+
+            for d in DIRS:
+                nxt = cell[0] + d[0], cell[1] + d[1]
+                if (
+                    nxt not in seen
+                    and self.walkable(nxt)
+                    and nxt not in self.fire
+                ):
+                    seen.add(nxt)
+                    queue.append((nxt, route + [d]))
+
+        return None
+
+    def rocket_targets(self, p, origin):
+        targets = []
+        for direction in DIRS:
+            x, y = origin
+            dx, dy = direction
+            distance = 0
+            while True:
+                x, y = x + dx, y + dy
+                distance += 1
+                cell = x, y
+                if cell in self.walls or any(b.pos == cell and not b.slow for b in self.bombs):
+                    break
+                enemy = any(q.alive and q.number != p.number and q.pos == cell
+                            for q in self.players)
+                crate = cell in self.crates
+                if enemy or crate:
+                    if origin not in self.rocket_danger(origin, direction, p):
+                        # Prefer a nearby opponent, then a crate, then a distant opponent.
+                        priority = 0 if enemy and distance <= 5 else 1 if crate else 2
+                        targets.append((priority, distance, direction))
+                    break
+        return sorted(targets)
+
+    def rocket_crate_route(self, p, danger):
+        queue = deque([(p.pos, None)])
+        seen = {p.pos}
+        while queue:
+            cell, first = queue.popleft()
+            if first is not None and any(t[0] == 1 for t in self.rocket_targets(p, cell)):
+                return first
+            for dx, dy in DIRS:
+                nxt = cell[0] + dx, cell[1] + dy
+                if nxt not in seen and nxt not in danger and self.walkable(nxt):
+                    seen.add(nxt)
+                    queue.append((nxt, first or (dx, dy)))
+        return None
+
+    def hunt_target(self, p, danger):
+        """Find the nearest human reachable within four safe steps."""
+        humans = {q.pos: q for q in self.players if q.human and q.alive}
+        queue = deque([(p.pos, [])])
+        seen = {p.pos}
+        while queue:
+            cell, route = queue.popleft()
+            if route and cell in humans:
+                return humans[cell], route
+            if len(route) == 4:
+                continue
+            for dx, dy in DIRS:
+                nxt = cell[0] + dx, cell[1] + dy
+                if nxt not in seen and nxt not in danger and self.walkable(nxt):
+                    seen.add(nxt)
+                    queue.append((nxt, route + [(dx, dy)]))
+        return None, None
+
+    def clear_shot(self, origin, target):
+        dx = target[0] - origin[0]
+        dy = target[1] - origin[1]
+        if (dx and dy) or not (dx or dy):
+            return None
+        direction = ((1 if dx > 0 else -1), 0) if dx else (0, (1 if dy > 0 else -1))
+        cell = origin
+        while cell != target:
+            cell = cell[0] + direction[0], cell[1] + direction[1]
+            if cell in self.walls or cell in self.crates or any(b.pos == cell for b in self.bombs):
+                return None
+        return direction
+
+    def bot_direction(self, p):
+        x, y = p.pos
+        danger = self.danger(observer=p)
+        blast_danger = self.danger()
+
+        if p.pos in danger:
+            # A slowdown is preferable to staying in an explosion's path.
+            route = self.escape(p.pos, blast_danger if p.pos in blast_danger else danger)
+            if route:
+                return route[0]
+            return
+
+        if p.ability in ("laser", "rocket"):
+            human, route = self.hunt_target(p, danger)
+            if human:
+                direction = self.clear_shot(p.pos, human.pos)
+                safe = (p.ability == "laser" or not direction or
+                        p.pos not in self.rocket_danger(p.pos, direction, p))
+                if direction and safe:
+                    p.facing = direction
+                    if p.weapon_cooldown <= 0:
+                        self.use_ability(p)
+                    return
+                if p.ability == "rocket" and direction and not safe:
+                    # Back away from a target too close for a safe rocket blast.
+                    retreat = (-direction[0], -direction[1])
+                    cell = (x + retreat[0], y + retreat[1])
+                    if self.walkable(cell) and cell not in danger:
+                        return retreat
+                    return
+                return route[0]
+
+        if p.ability == "rocket" and p.weapon_cooldown <= 0:
+            targets = self.rocket_targets(p, p.pos)
+            if targets and targets[0][0] < 2:
+                p.facing = targets[0][2]
+                self.use_ability(p)
+                return
+            route = self.rocket_crate_route(p, danger)
+            if route:
+                return route
+            if targets:
+                p.facing = targets[0][2]
+                self.use_ability(p)
+                return
+
+        blast = self.rays(p.pos, p.power)
+        target = bool(blast & self.crates) or any(
+            q.alive and q.number != p.number and q.pos in blast
+            for q in self.players
+        )
+
+        if target and self.rng.random() < 0.65:
+            if p.ability == "laser":
+                self.use_ability(p)
+                return
+            if p.ability == "rocket":
+                pass
+            else:
+                imagined = Bomb(p.pos, p.number, p.power)
+                if self.escape(p.pos, self.danger(imagined, observer=p)):
+                    if self.place(p):
+                        return
+
+        options = [
+            d for d in DIRS
+            if self.walkable((x + d[0], y + d[1]))
+            and (x + d[0], y + d[1]) not in danger
+        ]
+
+        if options:
+            def score(d):
+                cell = x + d[0], y + d[1]
+                return (3 if cell in self.items else 0) + self.rng.random()
+
+            return max(options, key=score)
+
+    def bot(self, p, dt):
+        p.think -= dt
+        if p.move_target is None and p.think <= 0:
+            p.think = 0.09
+            direction = self.bot_direction(p)
+            if direction:
+                p.facing = direction
+                x, y = p.pos
+                p.move_target = x + direction[0], y + direction[1]
+
+        if p.move_target is not None:
+            self.advance_move(p, p.move_speed * dt)
+
+    def update(self, dt, directions=None):
+        if self.finished:
+            return
+
+        self.time = max(0, self.time - dt)
+        self.fire = {
+            c: t - dt for c, t in self.fire.items() if t > dt
+        }
+        self.slow_blast = {c: t - dt for c, t in self.slow_blast.items() if t > dt}
+        self.fire_owner = {c: owner for c, owner in self.fire_owner.items() if c in self.fire}
+        self.slow_owner = {c: owner for c, owner in self.slow_owner.items() if c in self.slow_blast}
+        self.slow_scored = {c: scored for c, scored in self.slow_scored.items() if c in self.slow_blast}
+        self.beams = [(start, end, t - dt) for start, end, t in self.beams if t > dt]
+
+        previous_positions = {p.number: (p.x, p.y) for p in self.players}
+        for p in self.players:
+            p.slow_timer = max(0, p.slow_timer - dt)
+            p.weapon_cooldown = max(0, p.weapon_cooldown - dt)
+            if p.alive:
+                if p.human:
+                    self.move(
+                        p, (directions or {}).get(p.number, (0, 0)), dt
+                    )
+                else:
+                    self.bot(p, dt)
+
+        self.update_rockets(dt, previous_positions)
+
+        for b in self.bombs:
+            if not b.slow:
+                b.fuse -= dt
+
+        queue = [
+            b for b in self.bombs
+            if b.fuse <= 0 or b.pos in self.fire
+        ]
+
+        while queue:
+            b = queue.pop()
+            if b not in self.bombs:
+                continue
+
+            self.bombs.remove(b)
+            cells = self.explode(b.pos, b.power, b.slow, b.owner)
+
+            if not b.slow:
+                queue.extend(
+                    other for other in self.bombs if other.pos in cells
+                )
+
+        for p in self.players:
+            if p.alive and p.pos in self.fire:
+                self.eliminate(p, self.fire_owner.get(p.pos))
+
+        alive = [p for p in self.players if p.alive]
+        humans_eliminated = self.human_count > 0 and not any(p.human for p in alive)
+        if humans_eliminated:
+            self.finished = True
+            self.result = "GAME OVER"
+        elif len(alive) <= 1 or self.time <= 0:
+            self.finished = True
+            self.result = (
+                f"PLAYER {alive[0].number + 1} WINS"
+                if len(alive) == 1 else "DRAW"
+            )
+
+
+class Controllers:
+    """Four controller slots with hot plugging and button remapping."""
+
+    def __init__(self):
+        pg.joystick.init()
+        self.slots = [None] * 4
+        self.maps = {}
+
+        try:
+            from pygame._sdl2 import controller
+            controller.init()
+            self.sdl = controller
+        except (ImportError, pg.error):
+            self.sdl = None
+
+        for index in range(pg.joystick.get_count()):
+            self.add(index)
+
+    def add(self, index):
+        joy = pg.joystick.Joystick(index)
+
+        if any(
+            s and s["id"] == joy.get_instance_id()
+            for s in self.slots
+        ):
+            return
+
+        if None not in self.slots:
+            return
+
+        standard = None
+        if self.sdl and self.sdl.is_controller(index):
+            try:
+                standard = self.sdl.Controller(index)
+            except pg.error:
+                pass
+
+        self.slots[self.slots.index(None)] = {
+            "joy": joy,
+            "pad": standard,
+            "id": joy.get_instance_id(),
+        }
+
+    def remove(self, instance):
+        for i, slot in enumerate(self.slots):
+            if slot and slot["id"] == instance:
+                self.slots[i] = None
+
+    def direction(self, slot):
+        s = self.slots[slot]
+        if not s:
+            return 0, 0
+
+        j, pad = s["joy"], s["pad"]
+
+        if pad:
+            x = pad.get_axis(pg.CONTROLLER_AXIS_LEFTX) / 32768
+            y = pad.get_axis(pg.CONTROLLER_AXIS_LEFTY) / 32768
+
+            hx = (
+                int(pad.get_button(pg.CONTROLLER_BUTTON_DPAD_RIGHT))
+                - int(pad.get_button(pg.CONTROLLER_BUTTON_DPAD_LEFT))
+            )
+            hy = (
+                int(pad.get_button(pg.CONTROLLER_BUTTON_DPAD_DOWN))
+                - int(pad.get_button(pg.CONTROLLER_BUTTON_DPAD_UP))
+            )
+        else:
+            x = j.get_axis(0) if j.get_numaxes() else 0
+            y = j.get_axis(1) if j.get_numaxes() > 1 else 0
+            hx, hy = j.get_hat(0) if j.get_numhats() else (0, 0)
+            hy = -hy
+
+        if hx or hy:
+            x, y = hx, hy
+
+        if max(abs(x), abs(y)) < 0.35:
+            return 0, 0
+
+        if abs(x) > abs(y):
+            return (1 if x > 0 else -1), 0
+        return 0, (1 if y > 0 else -1)
+
+    def action(self, event):
+        if event.type != pg.JOYBUTTONDOWN:
+            return None, None
+
+        for i, s in enumerate(self.slots):
+            if s and s["id"] == event.instance_id:
+                mapping = self.maps.get(i, PAD_BUTTONS)
+                if event.button in mapping:
+                    return i, PAD_ACTIONS[mapping.index(event.button)]
+
+                if s["pad"] and s["pad"].get_button(pg.CONTROLLER_BUTTON_START):
+                    return i, "pause"
+
+                return i, "other"
+
+        return None, None
+
+
+class Game:
+    def __init__(self):
+        pg.init()
+        self.screen = pg.display.set_mode(
+            (WIDTH, HEIGHT), pg.RESIZABLE
+        )
+        pg.display.set_caption("Blast Arena | Controller Party")
+
+        self.canvas = pg.Surface((WIDTH, HEIGHT))
+        self.fonts = {
+            n: pg.font.Font(None, n)
+            for n in (20, 24, 28, 36, 52, 78)
+        }
+
+        self.pads = Controllers()
+        self.claims = [None] * 4
+        self.map_type = "normal"
+        self.debug = False
+        self.state = "players"
+        self.arena = Arena()
+        self.running = True
+        self.notice = ""
+        self.binding = None
+        self.menu_direction = (0, 0)
+        self.start_focused = False
+
+    def text(
+        self, value, x, y, size=24,
+        color=(219, 230, 246), center=False
+    ):
+        surf = self.fonts[size].render(str(value), True, color)
+        position = (
+            surf.get_rect(center=(x, y)) if center else (x, y)
+        )
+        self.canvas.blit(surf, position)
+
+    def start(self):
+        if any(isinstance(device, int) and not self.pads.slots[device]
+               for device in self.claims):
+            self.notice = "A controller is disconnected. Reconnect it before starting."
+            return
+        self.arena = Arena(sum(device is not None for device in self.claims), map_type=self.map_type)
+        for player, device in zip(self.arena.players, self.claims):
+            player.human = device is not None
+        self.state = "play"
+        self.notice = ""
+
+    def claim(self, device):
+        if device in self.claims:
+            self.notice = "This device has already joined."
+        elif None in self.claims:
+            self.claims[self.claims.index(None)] = device
+            self.notice = ""
+        else:
+            self.notice = "All four characters are claimed."
+
+    def menu_click(self, event):
+        if event.type != pg.MOUSEBUTTONDOWN or event.button != 1:
+            return -1, -1
+        width, height = self.screen.get_size()
+        scale = min(width / WIDTH, height / HEIGHT)
+        return (
+            (event.pos[0] - (width - WIDTH * scale) / 2) / scale,
+            (event.pos[1] - (height - HEIGHT * scale) / 2) / scale,
+        )
+
+    def events(self):
+        for e in pg.event.get():
+            if e.type == pg.QUIT:
+                self.running = False
+
+            elif e.type == pg.JOYDEVICEADDED:
+                self.pads.add(e.device_index)
+
+            elif e.type == pg.JOYDEVICEREMOVED:
+                lost = [
+                    i for i, s in enumerate(self.pads.slots)
+                    if s and s["id"] == e.instance_id
+                ]
+                self.pads.remove(e.instance_id)
+
+                if self.state == "players":
+                    for i, device in enumerate(self.claims):
+                        if device in lost:
+                            self.claims[i] = None
+                elif self.state == "play" and any(device in lost for device in self.claims):
+                    self.state = "pause"
+                    self.notice = "Controller disconnected. Reconnect it, then resume."
+
+            if self.binding and e.type == pg.JOYBUTTONDOWN:
+                slot, stage = self.binding
+                if (
+                    self.pads.slots[slot]
+                    and e.instance_id == self.pads.slots[slot]["id"]
+                ):
+                    buttons = list(self.pads.maps.get(slot, PAD_BUTTONS))
+                    if e.button not in buttons[:stage]:
+                        if e.button in buttons:
+                            buttons[buttons.index(e.button)] = buttons[stage]
+                        buttons[stage] = e.button
+                        self.pads.maps[slot] = tuple(buttons)
+                        self.binding = (
+                            (slot, stage + 1) if stage + 1 < len(PAD_ACTIONS) else None
+                        )
+                continue
+
+            slot, action = self.pads.action(e)
+            key = e.key if e.type == pg.KEYDOWN else None
+
+            if key == pg.K_ESCAPE:
+                if self.binding:
+                    self.binding = None
+                elif self.state == "controls":
+                    self.state = "players"
+                    self.notice = ""
+                elif self.state == "players":
+                    self.running = False
+                elif self.state == "pause" and any(
+                    isinstance(device, int) and not self.pads.slots[device]
+                    for device in self.claims
+                ):
+                    self.notice = "Reconnect the controller before resuming."
+                else:
+                    self.state = (
+                        "play" if self.state == "pause" else "pause"
+                    )
+                continue
+
+            if self.state == "players":
+                click = self.menu_click(e)
+                if key == pg.K_F1:
+                    self.debug = not self.debug
+                    self.notice = "Debug weapons " + ("enabled." if self.debug else "disabled.")
+                elif key == pg.K_SPACE:
+                    self.claim("keyboard")
+                elif action == "bomb" and slot is not None:
+                    self.claim(slot)
+                elif key == pg.K_BACKSPACE:
+                    self.claims = [None] * 4
+                    self.notice = "Selections cleared."
+                elif (key == pg.K_m or action == "laser"
+                      or pg.Rect(340, 476, 320, 30).collidepoint(click)):
+                    self.map_type = "random" if self.map_type == "normal" else "normal"
+                elif key == pg.K_RETURN or START_BUTTON.collidepoint(click):
+                    self.start()
+                elif action == "pause" and slot in self.claims:
+                    self.start()
+
+            elif self.state == "pause":
+                if key == pg.K_m:
+                    self.state = "players"
+                    self.notice = ""
+                elif (
+                    key in (pg.K_RETURN, pg.K_p)
+                    or action == "pause"
+                ):
+                    if any(isinstance(device, int) and not self.pads.slots[device]
+                           for device in self.claims):
+                        self.notice = "Reconnect the controller before resuming."
+                    else:
+                        self.state = "play"
+                        self.notice = ""
+
+            elif self.state == "play":
+                if key == pg.K_F1:
+                    self.debug = not self.debug
+                elif self.debug and not self.arena.finished and key in (pg.K_1, pg.K_2, pg.K_3, pg.K_4):
+                    player = next((p for p in self.arena.players if p.human), None)
+                    if player:
+                        self.debug_weapon(player, (pg.K_1, pg.K_2, pg.K_3, pg.K_4).index(key))
+                elif self.debug and not self.arena.finished and action == "rocket" and slot in self.claims:
+                    player = self.arena.players[self.claims.index(slot)]
+                    self.debug_weapon(player, (('bomb', 'laser', 'rocket', 'slow bomb').index(player.ability) + 1) % 4)
+                elif self.arena.finished:
+                    if (
+                        key in (pg.K_RETURN, pg.K_SPACE)
+                        or action == "bomb"
+                    ):
+                        self.start()
+                    elif key == pg.K_m or action == "pause":
+                        self.state = "players"
+                        self.notice = ""
+
+                elif key == pg.K_p or action == "pause":
+                    self.state = "pause"
+
+                elif key == pg.K_SPACE and "keyboard" in self.claims:
+                    self.shoot(self.claims.index("keyboard"))
+                elif action == "bomb" and slot is not None and slot in self.claims:
+                    self.shoot(self.claims.index(slot))
+
+    def directions(self):
+        directions = {
+            i: self.pads.direction(device)
+            for i, device in enumerate(self.claims) if isinstance(device, int)
+        }
+
+        keys = pg.key.get_pressed()
+        x = (
+            int(keys[pg.K_d] or keys[pg.K_RIGHT])
+            - int(keys[pg.K_a] or keys[pg.K_LEFT])
+        )
+        y = (
+            int(keys[pg.K_s] or keys[pg.K_DOWN])
+            - int(keys[pg.K_w] or keys[pg.K_UP])
+        )
+
+        if "keyboard" in self.claims and (x or y):
+            directions[self.claims.index("keyboard")] = (x, 0) if x else (0, y)
+
+        return directions
+
+    def debug_weapon(self, player, index):
+        player.ability = ('bomb', 'laser', 'rocket', 'slow bomb')[index]
+        player.charges = 0 if index == 0 else WEAPON_CHARGES
+        player.weapon_cooldown = 0
+
+    def shoot(self, player):
+        p = self.arena.players[player]
+        direction = self.directions().get(player, (0, 0))
+        if direction != (0, 0):
+            p.facing = direction
+        self.arena.use_ability(p)
+
+    def update(self, dt):
+        if self.state == "play":
+            self.arena.update(dt, self.directions())
+
+    def panel(
+        self, rect, color=(24, 34, 54), border=(46, 63, 87)
+    ):
+        pg.draw.rect(
+            self.canvas, color, rect, border_radius=14
+        )
+        pg.draw.rect(
+            self.canvas, border, rect, 1, border_radius=14
+        )
+
+    def draw(self):
+        self.canvas.fill((12, 18, 31))
+
+        if self.state in ("players", "controls"):
+            self.draw_menu()
+        else:
+            self.draw_arena()
+
+            if self.state == "pause" or self.arena.finished:
+                shade = pg.Surface(
+                    (WIDTH, HEIGHT), pg.SRCALPHA
+                )
+                shade.fill((5, 10, 20, 205))
+                self.canvas.blit(shade, (0, 0))
+
+                self.text(
+                    "PAUSED" if self.state == "pause"
+                    else self.arena.result,
+                    500, 308, 52, center=True
+                )
+                self.text(
+                    "Start / Enter: resume"
+                    if self.state == "pause"
+                    else "A / Enter: play again",
+                    500, 370, 28, center=True
+                )
+                self.text(
+                    "M: title screen"
+                    if self.state == "pause"
+                    else "Start / M: title screen",
+                    500, 410, 24, center=True
+                )
+                self.text(
+                    self.notice, 500, 460, 24,
+                    (255, 199, 82), True
+                )
+
+        size = self.screen.get_size()
+        scale = min(
+            size[0] / WIDTH, size[1] / HEIGHT
+        )
+        scaled = pg.transform.smoothscale(
+            self.canvas,
+            (
+                max(1, int(WIDTH * scale)),
+                max(1, int(HEIGHT * scale)),
+            ),
+        )
+
+        self.screen.fill((6, 10, 18))
+        self.screen.blit(
+            scaled,
+            (
+                (size[0] - scaled.get_width()) // 2,
+                (size[1] - scaled.get_height()) // 2,
+            ),
+        )
+        pg.display.flip()
+
+    def draw_menu(self):
+        self.text("BLAST ARENA", 500, 115, 78, center=True)
+        self.text("JOIN THE GAME", 500, 183, 36, center=True)
+        self.text("Press Space or controller A to claim the next character", 500, 225, 28, center=True)
+        for i, device in enumerate(self.claims):
+            rect = pg.Rect(42 + i * 232, 270, 220, 146)
+            self.panel(rect, (24, 34, 54), COLORS[i])
+            self.text(f"PLAYER {i + 1}", rect.centerx, 300, 28, COLORS[i], True)
+            pg.draw.rect(self.canvas, COLORS[i], (rect.centerx - 20, 321, 40, 48), border_radius=13)
+            pg.draw.rect(self.canvas, (21, 31, 47), (rect.centerx - 14, 330, 28, 15), border_radius=5)
+            label = "NPC" if device is None else "KEYBOARD" if device == "keyboard" else f"CONTROLLER {device + 1}"
+            box = pg.Rect(rect.x, 426, rect.width, 48)
+            self.panel(box, (30, 56, 76) if device is not None else (24, 34, 54),
+                       COLORS[i] if device is not None else (46, 63, 87))
+            self.text(label, *box.center, 24, center=True)
+        button = pg.Rect(340, 510, 320, 56)
+        self.text(f"MAP: {self.map_type.upper()}   (M / B to change)", 500, 490, 24, COLORS[2], True)
+        self.panel(button, (30, 56, 76), COLORS[0])
+        self.text("START GAME", *button.center, 28, center=True)
+        self.text("Enter / controller Start: play    Backspace: clear selections", 500, 607, 24, center=True)
+        self.text("Unclaimed characters are NPCs.  Esc: quit", 500, 642, 24, (143, 161, 187), True)
+        self.text("F1: debug weapons " + ("ON" if self.debug else "OFF"), 500, 664, 20, (143, 161, 187), True)
+        self.text(self.notice, 500, 688, 24, COLORS[2], True)
+
+    def draw_arena(self):
+        a = self.arena
+        self.text("BLAST ARENA", 28, 24, 36)
+        self.text(
+            "LAST PLAYER STANDING",
+            30, 64, 20, (143, 161, 187)
+        )
+        self.text(
+            f"{int(a.time) // 60:02d}:{int(a.time) % 60:02d}",
+            697, 43, 36, COLORS[2], True
+        )
+
+        for y in range(ROWS):
+            for x in range(COLS):
+                cell = x, y
+                rect = pg.Rect(
+                    OX + x * TILE,
+                    OY + y * TILE,
+                    TILE - 2,
+                    TILE - 2,
+                )
+                floor = (
+                    (24, 39, 52) if (x + y) % 2
+                    else (27, 44, 57)
+                )
+                pg.draw.rect(
+                    self.canvas, floor, rect, border_radius=5
+                )
+
+                if cell in a.walls:
+                    pg.draw.rect(
+                        self.canvas, (55, 72, 92),
+                        rect, border_radius=7
+                    )
+                    pg.draw.line(
+                        self.canvas, (79, 99, 119),
+                        rect.topleft, rect.topright, 3
+                    )
+
+                elif cell in a.crates:
+                    pg.draw.rect(
+                        self.canvas, (145, 94, 57),
+                        rect.inflate(-5, -5), border_radius=5
+                    )
+                    pg.draw.rect(
+                        self.canvas, (199, 142, 82),
+                        rect.inflate(-13, -13),
+                        2, border_radius=3
+                    )
+                    pg.draw.line(
+                        self.canvas, (199, 142, 82),
+                        (rect.left + 9, rect.top + 9),
+                        (rect.right - 9, rect.bottom - 9),
+                        3,
+                    )
+
+                elif cell in a.items and cell not in a.fire:
+                    item = a.items[cell]
+                    pg.draw.circle(
+                        self.canvas, (53, 92, 99),
+                        rect.center, 17
+                    )
+                    self.text(
+                        item, *rect.center,
+                        28, COLORS[2] if item in WEAPON_ITEMS else COLORS[0], True
+                    )
+
+        for b in a.bombs:
+            cx = OX + b.pos[0] * TILE + TILE // 2
+            cy = OY + b.pos[1] * TILE + TILE // 2
+            radius = 10 if b.slow else 15 + int(2 * math.sin(b.fuse * 18))
+
+            pg.draw.circle(
+                self.canvas, COLORS[b.owner],
+                (cx, cy), radius + 2
+            )
+            pg.draw.circle(
+                self.canvas, (43, 139, 191) if b.slow else (17, 22, 34),
+                (cx, cy), radius
+            )
+            pg.draw.circle(
+                self.canvas, (101, 116, 136),
+                (cx - 5, cy - 5), 4
+            )
+            if b.slow:
+                pg.draw.circle(self.canvas, (190, 241, 255), (cx, cy), 3)
+            else:
+                pg.draw.line(
+                    self.canvas, COLORS[2],
+                    (cx + 5, cy - 12),
+                    (cx + 10, cy - 21), 3
+                )
+
+        for (x, y), t in a.slow_blast.items():
+            center = (OX + x * TILE + TILE // 2, OY + y * TILE + TILE // 2)
+            pg.draw.circle(self.canvas, (102, 217, 255), center, 12, 2)
+
+        for (x, y), t in a.fire.items():
+            r = pg.Rect(
+                OX + x * TILE + 2,
+                OY + y * TILE + 2,
+                TILE - 6,
+                TILE - 6,
+            )
+            pg.draw.rect(
+                self.canvas,
+                (255, 110 + int(t * 100), 50),
+                r, border_radius=12
+            )
+            pg.draw.rect(
+                self.canvas, (255, 239, 161),
+                r.inflate(-17, -17), border_radius=8
+            )
+
+        for start, end, _ in a.beams:
+            origin = OX + start[0] * TILE + TILE // 2, OY + start[1] * TILE + TILE // 2
+            target = OX + end[0] * TILE + TILE // 2, OY + end[1] * TILE + TILE // 2
+            pg.draw.line(self.canvas, (255, 76, 147), origin, target, 7)
+            pg.draw.line(self.canvas, (255, 224, 240), origin, target, 2)
+
+        for rocket in a.rockets:
+            x, y = rocket.pos
+            dx, dy = rocket.direction
+            progress = 1 - rocket.step_timer / ROCKET_STEP
+            cx = round(OX + (x + dx * progress) * TILE + TILE // 2)
+            cy = round(OY + (y + dy * progress) * TILE + TILE // 2)
+            pg.draw.line(
+                self.canvas, (255, 123, 61),
+                (cx - 15 * dx, cy - 15 * dy), (cx, cy), 5
+            )
+            pg.draw.circle(self.canvas, (255, 226, 168), (cx, cy), 6)
+
+        for p in a.players:
+            if not p.alive:
+                continue
+
+            cx = round(OX + p.x * TILE + TILE // 2)
+            cy = round(OY + p.y * TILE + TILE // 2)
+
+            if p.slow_timer > 0:
+                pg.draw.circle(self.canvas, (102, 217, 255), (cx, cy), 20, 3)
+
+            pg.draw.ellipse(
+                self.canvas, (11, 19, 29),
+                (cx - 17, cy + 9, 34, 12)
+            )
+            pg.draw.rect(
+                self.canvas, COLORS[p.number],
+                (cx - 15, cy - 16, 30, 34),
+                border_radius=11
+            )
+            pg.draw.rect(
+                self.canvas, (21, 31, 47),
+                (cx - 11, cy - 8, 22, 12),
+                border_radius=5
+            )
+            pg.draw.circle(
+                self.canvas, (235, 249, 255),
+                (cx - 5, cy - 3), 2
+            )
+            pg.draw.circle(
+                self.canvas, (235, 249, 255),
+                (cx + 5, cy - 3), 2
+            )
+            dx, dy = p.facing
+            if p.ability in ("laser", "rocket"):
+                weapon = pg.Surface((32, 24), pg.SRCALPHA)
+                if p.ability == "laser":
+                    # A black pistol with a bright purple barrel and grip detail.
+                    pg.draw.rect(weapon, (7, 9, 15), (5, 6, 23, 9), border_radius=3)
+                    pg.draw.polygon(weapon, (7, 9, 15), [(9, 13), (17, 13), (15, 22), (10, 22)])
+                    pg.draw.rect(weapon, (192, 95, 255), (11, 8, 13, 3), border_radius=1)
+                    pg.draw.line(weapon, (192, 95, 255), (12, 17), (15, 17), 2)
+                else:
+                    # A chunky green launcher with a dark muzzle and bands.
+                    pg.draw.rect(weapon, (30, 67, 35), (2, 5, 28, 14), border_radius=5)
+                    pg.draw.rect(weapon, (91, 190, 76), (5, 7, 20, 10), border_radius=3)
+                    pg.draw.rect(weapon, (24, 42, 28), (25, 5, 5, 14), border_radius=2)
+                    pg.draw.line(weapon, (161, 229, 112), (10, 9), (20, 9), 2)
+                weapon = pg.transform.rotate(weapon, -math.degrees(math.atan2(dy, dx)))
+                self.canvas.blit(weapon, weapon.get_rect(center=(cx + 17 * dx, cy + 17 * dy)))
+            else:
+                pg.draw.circle(
+                    self.canvas, COLORS[p.number], (cx + 20 * dx, cy + 20 * dy), 3
+                )
+
+        self.text(
+            "THE LINEUP", 779, 108, 24, (143, 161, 187)
+        )
+
+        for p in a.players:
+            top = 154 + p.number * 111
+            self.panel((772, top, 204, 96))
+
+            kind = "HUMAN" if p.human else "BOT"
+            self.text(
+                f"P{p.number + 1}  {kind}",
+                788, top + 12, 28, COLORS[p.number]
+            )
+            self.text(str(p.score), 944, top + 25, 20, COLORS[p.number], True)
+            self.text(
+                "OUT" if not p.alive
+                else (f"Bombs {p.capacity}  Fire {p.power}" if p.ability == "bomb"
+                      else f"{p.ability.title()}  {p.charges}/2"),
+                788, top + 46, 24
+            )
+
+            if p.alive:
+                self.text(
+                    f"Slowed {p.slow_timer:.1f}s" if p.slow_timer > 0 else f"Speed {p.speed + 1}",
+                    788, top + 72, 20, (143, 161, 187)
+                )
+
+        self.text("CRATE DROPS", 782, 609, 24, COLORS[0])
+        self.text("B  Extra bomb", 782, 635, 20)
+        self.text("F  Longer blast", 782, 656, 20)
+        self.text("S  Faster steps", 782, 677, 20)
+        self.text("L  Laser (2 charges)", 782, 698, 20, COLORS[2])
+        self.text("R Rocket   T Slow mine", 782, 719, 20, COLORS[2])
+        self.text(
+            ("DEBUG: 1 bomb  2 laser  3 rocket  4 slow  |  X cycles" if self.debug
+             else "Space / A: use ability     P / Start: pause     F1: debug"),
+            30, 736, 20, (143, 161, 187)
+        )
+
+    def run(self):
+        clock = pg.time.Clock()
+
+        while self.running:
+            dt = min(clock.tick(60) / 1000, 0.05)
+            self.events()
+            self.update(dt)
+            self.draw()
+
+        pg.quit()
+
+
+if __name__ == "__main__":
+    Game().run()
