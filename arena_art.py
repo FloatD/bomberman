@@ -129,7 +129,7 @@ def blast_core(strength):
 
 
 def draw_blasts(screen, visuals, offset, size):
-    """Draw actual rays in layers, without round caps or per-tile nodes."""
+    """Draw straight rays with rounded tips and no per-tile nodes."""
     arms = []
     cores = []
     for (x, y), cells, t, planted in visuals:
@@ -156,13 +156,26 @@ def draw_blasts(screen, visuals, offset, size):
             else:
                 rect = pg.Rect(min(cx, ex), cy - half_width, abs(ex - cx) + 1, 2 * half_width + 1)
                 core = rect.inflate(0, -2 * (half_width - 2))
-            arms.append((outer, inner, rect, core))
+            # Round only the far end so the arm doesn't bulge at tile boundaries.
+            if cx == ex:
+                corners = ("top_left", "top_right") if ey < cy else ("bottom_left", "bottom_right")
+                core.height -= 3
+                if ey < cy:
+                    core.y += 3
+            else:
+                corners = ("top_left", "bottom_left") if ex < cx else ("top_right", "bottom_right")
+                core.width -= 3
+                if ex < cx:
+                    core.x += 3
+            outer_cap = {f"border_{corner}_radius": half_width for corner in corners}
+            inner_cap = {f"border_{corner}_radius": 2 for corner in corners}
+            arms.append((outer, inner, rect, core, outer_cap, inner_cap))
         if planted:
             cores.append(((cx, cy), round(strength * 16) / 16))
-    for outer, _, rect, _ in arms:
-        pg.draw.rect(screen, outer, rect)
-    for _, inner, _, core in arms:
-        pg.draw.rect(screen, inner, core)
+    for outer, _, rect, _, cap, _ in arms:
+        pg.draw.rect(screen, outer, rect, **cap)
+    for _, inner, _, core, _, cap in arms:
+        pg.draw.rect(screen, inner, core, **cap)
     for center, strength in cores:
         sprite = blast_core(strength)
         screen.blit(sprite, sprite.get_rect(center=center))
