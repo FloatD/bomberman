@@ -23,4 +23,4 @@ The default is a 90% drop chance and a total weight of 48. With everything enabl
 
 ## NPC difficulty
 
-Set NPC difficulty in Match Setup before starting. **Easy** clears crates and avoids hazards but doesn't hunt players or collect special weapons. **Medium** uses pickups and attacks when it has a shot. **Hard** seeks attack angles against any opponent, but has a 240 ms reaction delay for new threats or attack opportunities (plus the next decision tick). It doesn't wait to escape a bomb it placed itself.
+Set NPC difficulty in Match Setup before starting. **Easy** collects special pickups, uses lasers and rockets to clear crates, and avoids dangerous shots. Easy bots don't target players, but can hit anyone in the way. **Medium** uses pickups and attacks when it has a shot. **Hard** seeks attack angles against any opponent, but has a 240 ms reaction delay for new threats or attack opportunities (plus the next decision tick). It doesn't wait to escape a bomb it placed itself.

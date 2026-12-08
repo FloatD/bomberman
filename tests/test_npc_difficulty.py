@@ -20,15 +20,11 @@ class NpcDifficultyTests(unittest.TestCase):
             player.alive = False
         return arena, human, bot
 
-    def test_easy_targets_crates_but_not_players_and_ignores_specials(self):
+    def test_easy_bombs_crates_with_an_escape_but_does_not_hunt_players(self):
         a, human, bot = self.scenario("easy")
         human.x = 4
         self.assertIsNone(a.bot_direction(bot))
         self.assertFalse(a.bombs)
-        a.items[bot.pos] = "L"
-        a.collect_item(bot)
-        self.assertEqual(bot.ability, "bomb")
-        self.assertEqual(a.items[bot.pos], "L")
 
         a.crates.add((3, 4))
         for _ in range(20):
@@ -37,6 +33,90 @@ class NpcDifficultyTests(unittest.TestCase):
                 break
         self.assertTrue(a.bombs)
         self.assertIsNotNone(a.bot_direction(bot))
+
+    def test_easy_routes_to_and_collects_special_pickups(self):
+        for item, ability in (("L", "laser"), ("R", "rocket"), ("T", "slow bomb")):
+            with self.subTest(item=item):
+                a, _, bot = self.scenario("easy")
+                a.items[(4, 3)] = item
+                for _ in range(36):
+                    a.update(1 / 60)
+                self.assertEqual(bot.ability, ability)
+                self.assertEqual(bot.charges, 2)
+                self.assertNotIn((4, 3), a.items)
+
+    def test_easy_laser_fires_at_a_distant_crate_and_can_hit_bystanders(self):
+        a, human, bot = self.scenario("easy")
+        bot.ability, bot.charges = "laser", 2
+        a.update(1 / 60)
+        self.assertTrue(human.alive)
+        self.assertEqual(bot.charges, 2)
+
+        a.crates.add((8, 3))
+        bot.think = 0
+        a.update(1 / 60)
+        self.assertNotIn((8, 3), a.crates)
+        self.assertFalse(human.alive)
+        self.assertTrue(bot.alive)
+        self.assertEqual(bot.charges, 1)
+
+    def test_easy_does_not_laser_a_bomb_between_it_and_a_crate(self):
+        a, human, bot = self.scenario("easy")
+        bot.ability, bot.charges = "laser", 2
+        # The bomb is beyond its own blast range from the bot.
+        a.crates.add((8, 3))
+        bomb = Bomb((6, 3), human.number, 2)
+        a.bombs.append(bomb)
+        a.update(1 / 60)
+        self.assertGreater(bomb.fuse, 0)
+        self.assertEqual(bot.charges, 2)
+        self.assertIn((8, 3), a.crates)
+
+    def test_easy_rocket_backs_away_from_a_point_blank_crate(self):
+        a, human, bot = self.scenario("easy")
+        human.x, human.y = 11, 5
+        bot.ability, bot.charges = "rocket", 2
+        a.crates.add((4, 3))
+        self.assertEqual(a.bot_direction(bot), (-1, 0))
+        self.assertFalse(a.rockets)
+        self.assertEqual(bot.charges, 2)
+        for _ in range(120):
+            a.update(1 / 60)
+        self.assertNotIn((4, 3), a.crates)
+        self.assertTrue(bot.alive)
+
+    def test_easy_rocket_can_hit_a_bystander_but_not_at_point_blank_range(self):
+        a, human, bot = self.scenario("easy")
+        bot.ability, bot.charges = "rocket", 2
+        a.crates.add((8, 3))
+        human.x = 4
+        a.bot_direction(bot)
+        self.assertFalse(a.rockets)
+        self.assertEqual(bot.charges, 2)
+        human.x = 6
+        for _ in range(40):
+            a.update(1 / 60)
+        self.assertFalse(human.alive)
+        self.assertTrue(bot.alive)
+        self.assertEqual(bot.charges, 1)
+        self.assertIn((8, 3), a.crates)
+
+    def test_easy_rocket_accounts_for_a_player_moving_toward_the_muzzle(self):
+        a, human, bot = self.scenario("easy")
+        bot.ability, bot.charges = "rocket", 2
+        a.crates.add((8, 3))
+        human.x, human.move_target = 4.8, (4, 3)
+        self.assertEqual(human.pos, (5, 3))
+        self.assertFalse(a.easy_rocket_safe(bot, bot.pos, (1, 0)))
+        self.assertIsNone(a.easy_crate_shot(bot, bot.pos))
+
+    def test_easy_rocket_ignores_players_without_a_crate_target(self):
+        a, human, bot = self.scenario("easy")
+        bot.ability, bot.charges = "rocket", 2
+        human.x = 8
+        self.assertIsNone(a.bot_direction(bot))
+        self.assertFalse(a.rockets)
+        self.assertTrue(human.alive)
 
     def test_medium_takes_clear_shot(self):
         a, human, bot = self.scenario("medium")
