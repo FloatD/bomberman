@@ -15,8 +15,14 @@ In Match Setup, press **F1** or controller **X** to show the debug crate-weight 
 
 Run the automated tests with `python -m unittest discover -s tests`.
 
+Slow bombs use a snowflake icon on the board, in drops, and in the HUD. Planted traps fade after five seconds but stay armed until triggered.
+
 ## Crate drops
 
 Edit [`crate_drops.json`](crate_drops.json) and restart the game to apply changes. Each destroyed crate rolls `drop_chance_percent` (0–100) once. When a crate drops an item, its chance of being a particular item is that item's weight divided by the sum of all eligible weights. Weights must be nonnegative whole numbers. Set a weight to 0 to remove that pickup.
 
 The default is a 90% drop chance and a total weight of 48. With everything enabled, a weight-10 item gets 10/48 of drops (18.75% of all crates), and a weight-4 item gets 4/48 of drops (7.5% of all crates). Items disabled in Match Setup don't count toward the total. If no eligible items have a positive weight, crates drop nothing.
+
+## NPC difficulty
+
+Set NPC difficulty in Match Setup before starting. **Easy** collects special pickups, uses lasers and rockets to clear crates, and avoids dangerous shots. Easy bots don't target players, but can hit anyone in the way. They cross slow-bomb traps to reach crates and still take the slowdown. **Medium** uses pickups and attacks when it has a shot. **Hard** seeks attack angles against any opponent, but has a 240 ms reaction delay for new threats or attack opportunities (plus the next decision tick). It doesn't wait to escape a bomb it placed itself.
