@@ -15,7 +15,7 @@ In Match Setup, press **F1** or controller **X** to show the debug crate-weight 
 
 Run the automated tests with `python -m unittest discover -s tests`.
 
-Planted slow bombs fade to a faint marker after five seconds, but stay armed until triggered.
+Planted slow bombs use the ice-bomb texture and fade to a faint marker after five seconds, but stay armed until triggered.
 
 ## Crate drops
 

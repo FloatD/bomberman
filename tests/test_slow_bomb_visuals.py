@@ -18,6 +18,15 @@ class SlowBombVisualTests(unittest.TestCase):
         self.assertGreater(art.slow_bomb_opacity(5.2), 64)
         self.assertEqual(art.slow_bomb_opacity(5.5), 64)
 
+    def test_planted_slow_bombs_use_the_transparent_ice_texture(self):
+        texture = art.ice_bomb_texture()
+        self.assertEqual(texture.get_size(), (42, 42))
+        self.assertEqual(texture.get_at((0, 0)).a, 0)
+        self.assertEqual(art.slow_bomb_sprite(COLORS[0]).get_at((21, 21)),
+                         texture.get_at((21, 21)))
+        self.assertEqual(tuple(art.slow_bomb_sprite(COLORS[1]).get_at((30, 33)))[:3],
+                         COLORS[1])
+
     def test_slow_marker_draws_faintly_and_leaves_the_cached_sprite_opaque(self):
         surface = pg.Surface((48, 48))
         center = (24, 24)

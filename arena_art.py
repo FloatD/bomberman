@@ -1,6 +1,7 @@
 """Original, dependency-free (beyond pygame) arcade artwork for Blast Arena."""
 import math
 from functools import lru_cache
+from pathlib import Path
 
 import pygame as pg
 
@@ -108,16 +109,18 @@ def slow_bomb_opacity(age):
     return round(255 + (64 - 255) * fade)
 
 
+@lru_cache(maxsize=1)
+def ice_bomb_texture():
+    path = Path(__file__).with_name("assets") / "ice-bomb.png"
+    return pg.image.load(str(path))
+
+
 @lru_cache(maxsize=4)
 def slow_bomb_sprite(color):
-    sprite = pg.Surface((36, 36), pg.SRCALPHA)
-    center = (18, 18)
-    pg.draw.ellipse(sprite, INK, (2, 27, 32, 9))
-    pg.draw.circle(sprite, INK, center, 14)
-    pg.draw.circle(sprite, color, center, 12)
-    pg.draw.circle(sprite, (37, 100, 133), center, 10)
-    pg.draw.line(sprite, (143, 180, 203), (12, 13), (16, 11), 2)
-    pg.draw.circle(sprite, ICE, center, 5, 2)
+    sprite = ice_bomb_texture().copy()
+    # The snowflake indicates the trap type; a small pip still shows its owner.
+    pg.draw.circle(sprite, INK, (30, 33), 4)
+    pg.draw.circle(sprite, color, (30, 33), 2)
     return sprite
 
 
