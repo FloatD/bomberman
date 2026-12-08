@@ -7,7 +7,7 @@ os.environ["SDL_AUDIODRIVER"] = "dummy"
 import pygame as pg
 
 import arena_art as art
-from blast_arena import Arena, Bomb, COLORS
+from blast_arena import Arena, Bomb, COLORS, Game, OX, OY, TILE
 
 
 class SlowBombVisualTests(unittest.TestCase):
@@ -18,14 +18,37 @@ class SlowBombVisualTests(unittest.TestCase):
         self.assertGreater(art.slow_bomb_opacity(5.2), 64)
         self.assertEqual(art.slow_bomb_opacity(5.5), 64)
 
-    def test_planted_slow_bombs_use_the_transparent_ice_texture(self):
-        texture = art.ice_bomb_texture()
-        self.assertEqual(texture.get_size(), (42, 42))
-        self.assertEqual(texture.get_at((0, 0)).a, 0)
-        self.assertEqual(art.slow_bomb_sprite(COLORS[0]).get_at((21, 21)),
-                         texture.get_at((21, 21)))
-        self.assertEqual(tuple(art.slow_bomb_sprite(COLORS[1]).get_at((30, 33)))[:3],
-                         COLORS[1])
+    def test_planted_ice_bomb_has_a_snowflake_and_no_owner_color(self):
+        surface = pg.Surface((48, 48), pg.SRCALPHA)
+        center = (24, 24)
+        pixels = []
+        for color in COLORS:
+            surface.fill((0, 0, 0, 0))
+            art.bomb(surface, center, color, 2.5, True)
+            self.assertEqual(surface.get_at((0, 0)).a, 0)
+            self.assertGreater(surface.get_at((24, 26)).g, 205)
+            pixels.append(pg.image.tobytes(surface, "RGBA"))
+        self.assertTrue(all(sprite == pixels[0] for sprite in pixels))
+
+    def test_snowflake_badge_is_used_for_drops_legend_and_held_ability(self):
+        game = Game()
+        self.addCleanup(pg.quit)
+        pg.event.clear()
+        for key in (pg.K_SPACE, pg.K_RETURN, pg.K_RETURN):
+            pg.event.post(pg.event.Event(pg.KEYDOWN, key=key))
+            game.events()
+        self.assertEqual(game.state, "play")
+        arena = game.arena
+        arena.crates.discard((3, 1))
+        arena.items[(3, 1)] = "T"
+        arena.players[0].ability, arena.players[0].charges = "slow bomb", 2
+        game.draw()
+        for center in ((OX + 3*TILE + TILE//2, OY + TILE + TILE//2),
+                       (795, 726), (797, 209)):
+            with self.subTest(center=center):
+                pixel = game.canvas.get_at(center)
+                self.assertGreater(pixel.g, 205)
+                self.assertGreater(pixel.b, 205)
 
     def test_slow_marker_draws_faintly_and_leaves_the_cached_sprite_opaque(self):
         surface = pg.Surface((48, 48))

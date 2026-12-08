@@ -1671,11 +1671,16 @@ class Game:
                 788, top + 12, 28, COLORS[p.number]
             )
             self.text(str(p.score), 944, top + 25, 20, COLORS[p.number], True)
+            ability_x = 788
+            if p.alive and p.ability == "slow bomb":
+                icon = art.pickup_icon("T", 20)
+                self.canvas.blit(icon, icon.get_rect(center=(797, top + 55)))
+                ability_x += 24
             self.text(
                 "OUT" if not p.alive
                 else (f"Bombs {p.capacity}  Fire {p.power}" if p.ability == "bomb"
                       else f"{p.ability.title()}  {p.charges}/2"),
-                788, top + 46, 24
+                ability_x, top + 46, 24
             )
 
             if p.alive:

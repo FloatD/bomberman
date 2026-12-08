@@ -1,7 +1,6 @@
 """Original, dependency-free (beyond pygame) arcade artwork for Blast Arena."""
 import math
 from functools import lru_cache
-from pathlib import Path
 
 import pygame as pg
 
@@ -109,24 +108,40 @@ def slow_bomb_opacity(age):
     return round(255 + (64 - 255) * fade)
 
 
+def draw_snowflake(canvas, center, radius):
+    """The same bold glyph for the planted trap, drop badge, and HUD."""
+    x, y = center
+    frost = (222, 251, 255)
+    width = max(4, round(radius * 0.2))
+    for arm in range(6):
+        angle = arm * math.tau / 6 - math.pi / 2
+        dx, dy = math.cos(angle), math.sin(angle)
+        tip = (round(x + radius * dx), round(y + radius * dy))
+        pg.draw.line(canvas, frost, center, tip, width)
+        fork_x, fork_y = x + radius * 0.64 * dx, y + radius * 0.64 * dy
+        for sign in (-1, 1):
+            turn = angle + sign * math.pi / 3
+            end = (round(fork_x + radius * 0.3 * math.cos(turn)),
+                   round(fork_y + radius * 0.3 * math.sin(turn)))
+            pg.draw.line(canvas, frost, (round(fork_x), round(fork_y)), end, width)
+
+
 @lru_cache(maxsize=1)
-def ice_bomb_texture():
-    path = Path(__file__).with_name("assets") / "ice-bomb.png"
-    return pg.image.load(str(path))
-
-
-@lru_cache(maxsize=4)
-def slow_bomb_sprite(color):
-    sprite = ice_bomb_texture().copy()
-    # The snowflake indicates the trap type; a small pip still shows its owner.
-    pg.draw.circle(sprite, INK, (30, 33), 4)
-    pg.draw.circle(sprite, color, (30, 33), 2)
-    return sprite
+def slow_bomb_sprite():
+    sprite = pg.Surface((96, 96), pg.SRCALPHA)
+    center = (48, 53)
+    # A short icy fuse distinguishes the planted bomb from the round pickup badge.
+    pg.draw.lines(sprite, ICE, False, [(54, 25), (59, 16), (66, 12)], 5)
+    pg.draw.circle(sprite, INK, center, 34)
+    pg.draw.circle(sprite, ICE, center, 30)
+    pg.draw.circle(sprite, (30, 96, 126), center, 26)
+    draw_snowflake(sprite, center, 20)
+    return pg.transform.smoothscale(sprite, (42, 42))
 
 
 def bomb(screen, center, color, fuse, slow, *, slow_age=0.0):
     if slow:
-        sprite = slow_bomb_sprite(color)
+        sprite = slow_bomb_sprite()
         alpha = slow_bomb_opacity(slow_age)
         if alpha < 255:
             sprite = sprite.copy()
@@ -216,7 +231,7 @@ PICKUP_COLORS = {
     "S": (255, 210, 110),
     "L": (211, 160, 255),
     "R": (159, 231, 122),
-    "T": (165, 203, 255),
+    "T": ICE,
 }
 
 
@@ -232,21 +247,18 @@ def pickup_icon(kind, size):
     pg.draw.circle(art, mix(accent, INK, .43), (48, 47), 41, 5)
     pg.draw.arc(art, accent, (8, 7, 81, 81), .18, 3.05, 2)
 
-    if kind in ("B", "T"):
-        frozen = kind == "T"
+    if kind == "T":
+        draw_snowflake(art, (48, 47), 27)
+    elif kind == "B":
         pg.draw.rect(art, accent, (42, 27, 16, 10), border_radius=3)
-        pg.draw.aalines(art, white if frozen else AMBER, False, [(49, 30), (52, 22), (62, 18)])
-        pg.draw.circle(art, white if frozen else AMBER, (63, 18), 4)
+        pg.draw.aalines(art, AMBER, False, [(49, 30), (52, 22), (62, 18)])
+        pg.draw.circle(art, AMBER, (63, 18), 4)
         pg.draw.circle(art, accent, (46, 52), 22)
-        pg.draw.circle(art, mix(accent, INK, .60 if frozen else .81), (46, 52), 18)
+        pg.draw.circle(art, mix(accent, INK, .81), (46, 52), 18)
         pg.draw.arc(art, accent, (32, 38, 22, 21), 1.65, 3.06, 3)
-        if frozen:
-            for a, b in (((36, 53), (56, 53)), ((41, 44), (51, 62)), ((41, 62), (51, 44))):
-                pg.draw.line(art, white, a, b, 3)
-        else:
-            pg.draw.circle(art, (12, 31, 45), (67, 65), 12)
-            pg.draw.line(art, white, (61, 65), (73, 65), 3)
-            pg.draw.line(art, white, (67, 59), (67, 71), 3)
+        pg.draw.circle(art, (12, 31, 45), (67, 65), 12)
+        pg.draw.line(art, white, (61, 65), (73, 65), 3)
+        pg.draw.line(art, white, (67, 59), (67, 71), 3)
     elif kind == "F":
         sticks = pg.Surface((50, 56), pg.SRCALPHA)
         for x in (4, 17, 30):
