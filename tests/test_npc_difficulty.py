@@ -118,6 +118,87 @@ class NpcDifficultyTests(unittest.TestCase):
         self.assertFalse(a.rockets)
         self.assertTrue(human.alive)
 
+    def slow_traps_in_corner(self, level):
+        a, human, bot = self.scenario(level)
+        human.x, human.y = 15, 13
+        bot.x, bot.y = 2, 1
+        a.crates.update({(4, 1), (3, 2), (2, 3), (1, 4)})
+        a.bombs.extend(
+            Bomb(cell, human.number, 1, slow=True, noticed_by=frozenset({bot.number}))
+            for cell in ((3, 1), (1, 3))
+        )
+        return a, bot
+
+    def test_easy_crosses_a_known_slow_trap_and_bombs_the_crates(self):
+        a, bot = self.slow_traps_in_corner("easy")
+        self.assertEqual(a.bot_direction(bot), (1, 0))
+
+        for _ in range(60):
+            a.update(1 / 60)
+            if bot.slow_timer:
+                break
+        self.assertEqual(bot.pos, (3, 1))
+        self.assertTrue(bot.alive)
+        self.assertGreater(bot.slow_timer, 0)
+        self.assertFalse(any(b.pos == (3, 1) for b in a.bombs))
+
+        saw_regular_bomb = False
+        for _ in range(600):
+            a.update(1 / 60)
+            saw_regular_bomb |= any(b.owner == bot.number and not b.slow for b in a.bombs)
+            if (4, 1) not in a.crates:
+                break
+        self.assertTrue(saw_regular_bomb)
+        self.assertNotIn((4, 1), a.crates)
+        self.assertTrue(bot.alive)
+
+    def test_easy_crosses_consecutive_traps_before_bombing_a_crate(self):
+        a, bot = self.slow_traps_in_corner("easy")
+        bot.x = 1
+        a.walls.add((1, 2))  # Both traps are on the only approach.
+        a.bombs[1].pos = (2, 1)
+        for _ in range(660):
+            a.update(1 / 60)
+            if (4, 1) not in a.crates:
+                break
+        self.assertNotIn((4, 1), a.crates)
+        self.assertFalse(any(b.slow for b in a.bombs))
+        self.assertTrue(bot.alive)
+
+    def test_medium_still_avoids_noticed_slow_traps(self):
+        a, bot = self.slow_traps_in_corner("medium")
+        for _ in range(180):
+            a.update(1 / 60)
+        self.assertFalse(bot.slow_timer)
+        self.assertEqual({b.pos for b in a.bombs}, {(3, 1), (1, 3)})
+        self.assertIn((4, 1), a.crates)
+
+    def test_easy_does_not_cross_a_trap_tile_with_lethal_fire(self):
+        a, bot = self.slow_traps_in_corner("easy")
+        a.fire[(3, 1)] = 2
+        self.assertEqual(a.bot_direction(bot), (-1, 0))
+        for _ in range(60):
+            a.update(1 / 60)
+            self.assertNotEqual(bot.pos, (3, 1))
+        self.assertTrue(bot.alive)
+
+    def test_easy_checks_that_its_bomb_escape_does_not_require_a_slow_trap(self):
+        a, human, bot = self.scenario("easy")
+        a.walls.update({(3, 2), (3, 4), (2, 2), (2, 4), (1, 2), (1, 4)})
+        a.crates.add((4, 3))
+        trap = Bomb((2, 3), human.number, 1, slow=True)
+        a.bombs.append(trap)
+        self.assertFalse(a.bot_can_bomb(bot, bot.pos))
+        a.bombs.remove(trap)
+        self.assertTrue(a.bot_can_bomb(bot, bot.pos))
+
+    def test_easy_prefers_a_trap_free_escape_from_its_own_bomb(self):
+        a, human, bot = self.scenario("easy")
+        a.bombs.append(Bomb(bot.pos, bot.number, 1))
+        trap = Bomb((3, 2), human.number, 1, slow=True)
+        a.bombs.append(trap)
+        self.assertEqual(a.bot_direction(bot), (0, 1))
+
     def test_medium_takes_clear_shot(self):
         a, human, bot = self.scenario("medium")
         bot.ability, bot.charges = "laser", 2

@@ -102,20 +102,45 @@ def pilot(color, facing, frame, scale):
     return pg.transform.smoothscale(p, (24 * scale, 24 * scale))
 
 
-def bomb(screen, center, color, fuse, slow):
+def slow_bomb_opacity(age):
+    """Keep traps bright for five seconds, then fade to a faint marker."""
+    fade = max(0.0, min(1.0, (age - 5.0) / 0.35))
+    return round(255 + (64 - 255) * fade)
+
+
+@lru_cache(maxsize=4)
+def slow_bomb_sprite(color):
+    sprite = pg.Surface((36, 36), pg.SRCALPHA)
+    center = (18, 18)
+    pg.draw.ellipse(sprite, INK, (2, 27, 32, 9))
+    pg.draw.circle(sprite, INK, center, 14)
+    pg.draw.circle(sprite, color, center, 12)
+    pg.draw.circle(sprite, (37, 100, 133), center, 10)
+    pg.draw.line(sprite, (143, 180, 203), (12, 13), (16, 11), 2)
+    pg.draw.circle(sprite, ICE, center, 5, 2)
+    return sprite
+
+
+def bomb(screen, center, color, fuse, slow, *, slow_age=0.0):
+    if slow:
+        sprite = slow_bomb_sprite(color)
+        alpha = slow_bomb_opacity(slow_age)
+        if alpha < 255:
+            sprite = sprite.copy()
+            sprite.set_alpha(alpha)
+        screen.blit(sprite, sprite.get_rect(center=center))
+        return
+
     x, y = center
-    radius = 11 if slow else 13 + round(2 * math.sin(fuse * 18))
+    radius = 13 + round(2 * math.sin(fuse * 18))
     pg.draw.ellipse(screen, INK, (x - 16, y + 9, 32, 9))
     pg.draw.circle(screen, INK, center, radius + 3)
     pg.draw.circle(screen, color, center, radius + 1)
-    pg.draw.circle(screen, (37, 100, 133) if slow else (35, 44, 62), center, radius - 1)
+    pg.draw.circle(screen, (35, 44, 62), center, radius - 1)
     pg.draw.line(screen, (143, 180, 203), (x - 6, y - 5), (x - 2, y - 7), 2)
-    if slow:
-        pg.draw.circle(screen, ICE, center, 5, 2)
-    else:
-        pg.draw.lines(screen, AMBER, False, [(x + 4, y - 10), (x + 6, y - 16), (x + 10, y - 18)], 2)
-        pg.draw.circle(screen, AMBER, (x + 10, y - 18), 3 + int(fuse * 14) % 2)
-        pg.draw.circle(screen, (255, 247, 207), (x + 10, y - 18), 1)
+    pg.draw.lines(screen, AMBER, False, [(x + 4, y - 10), (x + 6, y - 16), (x + 10, y - 18)], 2)
+    pg.draw.circle(screen, AMBER, (x + 10, y - 18), 3 + int(fuse * 14) % 2)
+    pg.draw.circle(screen, (255, 247, 207), (x + 10, y - 18), 1)
 
 
 @lru_cache(maxsize=24)

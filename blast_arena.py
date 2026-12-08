@@ -96,6 +96,7 @@ class Bomb:
     fuse: float = 2.5
     slow: bool = False
     noticed_by: frozenset = frozenset()
+    age: float = 0.0
 
 
 @dataclass
@@ -491,7 +492,7 @@ class Arena:
                     active.append(rocket)
         self.rockets = active
 
-    def escape(self, start, danger):
+    def escape(self, start, danger, *, avoid=()):
         queue = deque([(start, [])])
         seen = {start}
 
@@ -506,6 +507,7 @@ class Arena:
                     nxt not in seen
                     and self.walkable(nxt)
                     and nxt not in self.fire
+                    and nxt not in avoid
                 ):
                     seen.add(nxt)
                     queue.append((nxt, route + [d]))
@@ -602,11 +604,21 @@ class Arena:
                     queue.append((nxt, first or (dx, dy), steps + 1))
         return None
 
-    def bot_can_bomb(self, p, cell):
+    def slow_tiles(self):
+        return {bomb.pos for bomb in self.bombs if bomb.slow} | self.slow_blast.keys()
+
+    def bot_can_bomb(self, p, cell, *, approach=False):
         imagined = Bomb(cell, p.number, p.power)
-        route = self.escape(cell, self.danger(imagined, observer=p))
+        easy = self.npc_difficulty == "easy"
+        # Traps along the approach will already have been triggered by arrival.
+        # Before planting, check the bot's actual speed and a trap-free escape.
+        plan_ahead = easy and approach
+        avoid = self.slow_tiles() if easy and not plan_ahead else ()
+        observer = None if plan_ahead else p
+        route = self.escape(cell, self.danger(imagined, observer=observer), avoid=avoid)
+        speed = MOVE_SPEED + 0.34 * p.speed if plan_ahead else p.move_speed
         # Include the next decision and hard's possible dodge delay in the fuse budget.
-        return bool(route) and len(route) / p.move_speed + 0.4 < imagined.fuse
+        return bool(route) and len(route) / speed + 0.4 < imagined.fuse
 
     def bot_attack_ready(self, p, opportunity):
         """Hard must see the same opportunity for a human-scale wind-up."""
@@ -626,7 +638,12 @@ class Arena:
         if self.npc_difficulty == "hard" and self.time > p.hazard_ready_at:
             return None
         # A slowdown is preferable to staying in an explosion's path.
-        route = self.escape(p.pos, blast_danger if p.pos in blast_danger else danger)
+        hazard = blast_danger if p.pos in blast_danger else danger
+        if self.npc_difficulty == "easy":
+            route = self.escape(p.pos, hazard, avoid=self.slow_tiles())
+            if route:
+                return route[0]
+        route = self.escape(p.pos, hazard)
         return route[0] if route else None
 
     def easy_rocket_safe(self, p, origin, direction):
@@ -678,8 +695,9 @@ class Arena:
     def bot_direction(self, p):
         x, y = p.pos
         difficulty = self.npc_difficulty
-        danger = self.danger(observer=p)
         blast_danger = self.danger()
+        # Easy accepts the slowdown when taking a route to crates or pickups.
+        danger = blast_danger if difficulty == "easy" else self.danger(observer=p)
 
         if p.pos in danger:
             return self.bot_dodge(p, danger, blast_danger)
@@ -791,7 +809,7 @@ class Arena:
         if self.crates:
             route = self.bot_route(
                 p, danger, lambda cell: bool(self.rays(cell, p.power) & self.crates)
-                and (p.ability == "laser" or self.bot_can_bomb(p, cell)),
+                and (p.ability == "laser" or self.bot_can_bomb(p, cell, approach=True)),
                 COLS * ROWS if difficulty == "easy" else 8,
             )
             if route:
@@ -858,7 +876,9 @@ class Arena:
         self.update_rockets(dt, previous_positions)
 
         for b in self.bombs:
-            if not b.slow:
+            if b.slow:
+                b.age += dt
+            else:
                 b.fuse -= dt
 
         queue = [
@@ -1575,7 +1595,7 @@ class Game:
 
         for b in a.bombs:
             center = (OX + b.pos[0] * TILE + TILE // 2, OY + b.pos[1] * TILE + TILE // 2)
-            art.bomb(self.canvas, center, COLORS[b.owner], b.fuse, b.slow)
+            art.bomb(self.canvas, center, COLORS[b.owner], b.fuse, b.slow, slow_age=b.age)
 
         for (x, y), t in a.slow_blast.items():
             center = (OX + x * TILE + TILE // 2, OY + y * TILE + TILE // 2)
