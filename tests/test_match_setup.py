@@ -100,6 +100,6 @@ class MatchSetupTests(unittest.TestCase):
             for slow_bombs in (True, False):
                 arena = Arena(weapons=weapons, slow_bombs=slow_bombs, seed=3)
                 weights = dict(arena.drop_rules.weights)
-                self.assertEqual(set(weights), set("BFS" + ("LR" if weapons else "")
+                self.assertEqual(set(weights), set("BFSP" + ("LR" if weapons else "")
                                                    + ("T" if slow_bombs else "")))
                 self.assertEqual(arena.drop_rules.chance_percent, 90)

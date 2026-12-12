@@ -44,7 +44,7 @@ class SlowBombVisualTests(unittest.TestCase):
         arena.players[0].ability, arena.players[0].charges = "slow bomb", 2
         game.draw()
         for center in ((OX + 3*TILE + TILE//2, OY + TILE + TILE//2),
-                       (795, 726), (797, 209)):
+                       (795, 712), (797, 209)):
             with self.subTest(center=center):
                 pixel = game.canvas.get_at(center)
                 self.assertGreater(pixel.g, 205)

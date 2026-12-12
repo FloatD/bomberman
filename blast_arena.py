@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import pygame as pg
 
 import arena_art as art
-from crate_drop_rules import DropConfigError, DropRules, load_drop_rules
+from crate_drop_rules import BASE_PICKUPS, DropConfigError, DropRules, load_drop_rules
 
 COLS, ROWS, TILE = 17, 15, 42
 WIDTH, HEIGHT = 1000, 760
@@ -16,6 +16,7 @@ DIRS = [(0, -1), (0, 1), (-1, 0), (1, 0)]
 STARTER_POWER = 1
 MOVE_SPEED = 2
 ROCKET_STEP = 0.11
+PUSH_STEP = 0.105
 WEAPON_CHARGES = 2
 WEAPON_ITEMS = "LRT"
 NPC_PROFILES = {
@@ -47,7 +48,7 @@ MENU_KEYS = {
 WEAPON_ABILITIES = {"L": "laser", "R": "rocket", "T": "slow bomb"}
 PICKUP_LABELS = {
     "B": "Extra bomb", "F": "Longer blast", "S": "Speed boost",
-    "L": "Laser pistol", "R": "Rocket launcher", "T": "Slow bomb",
+    "L": "Laser pistol", "R": "Rocket launcher", "T": "Slow bomb", "P": "Push",
 }
 DEBUG_WEIGHT_PANEL = pg.Rect(556, 204, 406, 350)
 RESET_WEIGHTS = pg.Rect(572, 505, 374, 32)
@@ -114,6 +115,7 @@ class Player:
     portal_arrival: tuple | None = None
     portal_latched: bool = False
     portal_blocked: bool = False
+    can_push: bool = False
 
     @property
     def pos(self):
@@ -133,6 +135,8 @@ class Bomb:
     slow: bool = False
     noticed_by: frozenset = frozenset()
     age: float = 0.0
+    slide_direction: tuple | None = None
+    slide_wait: float = 0.0
 
 
 @dataclass
@@ -157,6 +161,9 @@ class Arena:
         self.enabled_specials = special_drop_codes(weapons, slow_bombs)
         rules = drop_rules if drop_rules is not None else load_drop_rules()
         self.drop_rules = rules.for_match(self.enabled_specials)
+        self.drop_rules_after_push = DropRules(self.drop_rules.chance_percent, tuple(
+            (item, weight) for item, weight in self.drop_rules.weights if item != "P"
+        ))
         self.rng = random.Random(seed)
         self.map_type = map_type
         self.portals = {}
@@ -275,6 +282,19 @@ class Arena:
                     cells.add(b.pos)
             else:
                 cells.update(self.rays(b.pos, b.power))
+                if b.slide_direction:
+                    # Bots can't know who will intercept a slide, so respect
+                    # the potential blast from every tile along its path.
+                    dx, dy = b.slide_direction
+                    steps = max(0, 1 + math.floor((b.fuse - b.slide_wait) / PUSH_STEP))
+                    cell = b.pos
+                    for _ in range(steps):
+                        if cell in self.fire:
+                            break
+                        cell = cell[0] + dx, cell[1] + dy
+                        if not self.bomb_slide_clear(cell):
+                            break
+                        cells.update(self.rays(cell, b.power))
         for rocket in self.rockets:
             cells.update(self.rocket_danger(rocket.pos, rocket.direction))
         return cells
@@ -342,7 +362,7 @@ class Arena:
             if p.move_target is None:
                 x, y = p.pos
                 target = x + dx, y + dy
-                if not self.walkable(target):
+                if not self.walkable(target) and not self.push_bomb(p, target, direction):
                     p.facing = direction
                     return
                 p.move_target = target
@@ -353,6 +373,45 @@ class Arena:
                 else (0, 1 if target_y > p.y else -1)
             )
             distance = self.advance_move(p, distance)
+
+    def bomb_slide_clear(self, cell):
+        return (self.walkable(cell)
+                and not any(bomb.pos == cell for bomb in self.bombs)
+                and not any(p.alive and p.pos == cell for p in self.players))
+
+    def push_bomb(self, p, cell, direction):
+        if not p.can_push:
+            return False
+        bomb = next((b for b in self.bombs if b.pos == cell and not b.slow), None)
+        next_cell = cell[0] + direction[0], cell[1] + direction[1]
+        if (bomb is None or bomb.fuse <= 0 or cell in self.fire
+                or not self.bomb_slide_clear(next_cell)):
+            return False
+        # Reserve the first open square immediately so the kicker can follow.
+        bomb.pos = next_cell
+        bomb.slide_direction = direction
+        bomb.slide_wait = PUSH_STEP
+        return True
+
+    def slide_bomb(self, bomb, dt):
+        if not bomb.slide_direction:
+            return
+        dx, dy = bomb.slide_direction
+        # A bomb whose fuse expires midway through the frame cannot travel
+        # farther than the fuse allows, or skip across a live explosion.
+        move_time = min(dt, max(0, bomb.fuse))
+        while bomb.slide_wait <= move_time and bomb.pos not in self.fire:
+            cell = bomb.pos[0] + dx, bomb.pos[1] + dy
+            if not self.bomb_slide_clear(cell):
+                # An already-moving bomb detonates on impact. The normal
+                # blast/chain-reaction loop handles scoring and nearby bombs.
+                bomb.slide_direction = None
+                bomb.fuse = 0
+                return
+            bomb.pos = cell
+            move_time -= bomb.slide_wait
+            bomb.slide_wait = PUSH_STEP
+        bomb.slide_wait -= move_time
 
     def advance_move(self, p, distance):
         cell = p.pos
@@ -440,8 +499,12 @@ class Arena:
         return distance_to_crate(destination) + 2 < distance_to_crate(p.pos)
 
     def collect_item(self, p):
+        if self.items.get(p.pos) == "P" and (not p.human or p.can_push):
+            return  # Leave it for a player who doesn't have the unlock yet.
         item = self.items.pop(p.pos, None)
-        if item == "B":
+        if item == "P":
+            p.can_push = True
+        elif item == "B":
             p.capacity = min(5, p.capacity + 1)
         elif item == "F":
             p.power = min(8, p.power + 1)
@@ -493,7 +556,11 @@ class Arena:
         if cell in self.crates:
             self.crates.remove(cell)
             self.award(owner, 50)
-            item = self.drop_rules.roll(self.rng)
+            earned = (owner is not None and 0 <= owner < len(self.players)
+                      and self.players[owner].can_push)
+            needed = any(p.human and p.alive and not p.can_push for p in self.players)
+            rules = self.drop_rules if needed and not earned else self.drop_rules_after_push
+            item = rules.roll(self.rng)
             if item is not None:
                 self.items[cell] = item
 
@@ -938,7 +1005,7 @@ class Arena:
         if options:
             def score(d):
                 cell = x + d[0], y + d[1]
-                return (3 if cell in self.items else 0) + self.rng.random()
+                return (3 if self.items.get(cell) not in (None, "P") else 0) + self.rng.random()
 
             return max(options, key=score)
 
@@ -1001,6 +1068,9 @@ class Arena:
                     self.move(p, directions.get(p.number, (0, 0)), dt)
                 else:
                     self.bot(p, dt)
+
+        for bomb in self.bombs:
+            self.slide_bomb(bomb, dt)
 
         self.update_rockets(dt, previous_positions)
 
@@ -1255,7 +1325,7 @@ class Game:
                        502 if self.debug else 600, 74)
 
     def debug_weight_rect(self, index):
-        return pg.Rect(572, 266 + index * 39, 374, 35)
+        return pg.Rect(572, 266 + index * 34, 374, 31)
 
     def change_setup_value(self, step, *, confirm=False):
         rows = self.setup_rows()
@@ -1713,7 +1783,7 @@ class Game:
         self.text("% of drops", 785, 226, 20, (169, 188, 208), True)
         self.text("Weight", 886, 226, 20, (169, 188, 208), True)
         rules = self.match_drop_rules().for_match(special_drop_codes(self.weapons, self.slow_bombs))
-        allowed = "BFS" + special_drop_codes(self.weapons, self.slow_bombs)
+        allowed = BASE_PICKUPS + special_drop_codes(self.weapons, self.slow_bombs)
         total = sum(weight for _, weight in rules.weights)
         pct = rules.chance_percent
         odds = f"{pct:g}% drop chance" if total and pct else "No eligible drops" if pct else "0% drop chance"
@@ -1769,6 +1839,13 @@ class Game:
 
         for b in a.bombs:
             center = (OX + b.pos[0] * TILE + TILE // 2, OY + b.pos[1] * TILE + TILE // 2)
+            if b.slide_direction:
+                dx, dy = b.slide_direction
+                trail = art.PICKUP_COLORS["P"]
+                for cross, length in ((-6, 24), (0, 33), (6, 24)):
+                    x, y = center[0] - cross * dy, center[1] + cross * dx
+                    pg.draw.line(self.canvas, trail, (x - 16 * dx, y - 16 * dy),
+                                 (x - length * dx, y - length * dy), 2)
             art.bomb(self.canvas, center, COLORS[b.owner], b.fuse, b.slow, slow_age=b.age)
 
         for (x, y), t in a.slow_blast.items():
@@ -1873,6 +1950,9 @@ class Game:
                     "Portal exit blocked" if blocked else status,
                     788, top + 72, 20, COLORS[2] if blocked else (143, 161, 187)
                 )
+                if p.can_push:
+                    icon = art.pickup_icon("P", 21)
+                    self.canvas.blit(icon, icon.get_rect(center=(951, top + 78)))
 
         self.draw_crate_drops()
         self.text(
@@ -1891,8 +1971,8 @@ class Game:
         enabled = {kind for kind, _ in rules.weights}
         visible_entries = [(kind, label) for kind, label in PICKUP_LABELS.items() if kind in enabled]
         for row, (kind, label) in enumerate(visible_entries):
-            cy = 631 + row * 19
-            icon = art.pickup_icon(kind, 20)
+            cy = 627 + row * 17
+            icon = art.pickup_icon(kind, 18)
             self.canvas.blit(icon, icon.get_rect(center=(795, cy)))
             txt = self.fonts[20].render(label, True, (219, 230, 246))
             self.canvas.blit(txt, txt.get_rect(midleft=(812, cy)))

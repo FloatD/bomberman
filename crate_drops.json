@@ -6,6 +6,7 @@
     "boots": 10,
     "laser": 4,
     "rocket_launcher": 4,
-    "slow_bomb": 10
+    "slow_bomb": 10,
+    "push": 6
   }
 }

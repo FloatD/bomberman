@@ -267,6 +267,7 @@ PICKUP_COLORS = {
     "L": (211, 160, 255),
     "R": (159, 231, 122),
     "T": ICE,
+    "P": (106, 236, 177),
 }
 
 
@@ -315,6 +316,16 @@ def pickup_icon(kind, size):
             pg.draw.line(art, white, (x - 4, y + 1), (x + 2, y - 2), 3)
         pg.draw.line(art, white, (18, 46), (26, 46), 3)
         pg.draw.line(art, accent, (15, 53), (23, 53), 3)
+    elif kind == "P":
+        # A small bomb and bold arrow make the kick distinct from speed boots.
+        pg.draw.line(art, accent, (22, 43), (16, 43), 3)
+        pg.draw.line(art, accent, (20, 54), (12, 54), 3)
+        pg.draw.circle(art, accent, (37, 51), 16)
+        pg.draw.circle(art, glass, (37, 51), 12)
+        pg.draw.line(art, white, (32, 45), (37, 42), 3)
+        pg.draw.lines(art, AMBER, False, [(37, 35), (43, 26), (50, 25)], 3)
+        pg.draw.polygon(art, white, [(55, 45), (65, 45), (65, 38), (80, 51),
+                                    (65, 64), (65, 57), (55, 57)])
     elif kind == "L":
         pg.draw.polygon(art, (111, 69, 167), [(34, 45), (48, 45), (43, 68), (30, 68)])
         pg.draw.rect(art, accent, (24, 33, 45, 17), border_radius=5)

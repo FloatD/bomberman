@@ -20,13 +20,19 @@ Slow bombs use a snowflake icon on the board, in drops, and in the HUD. Planted 
 
 ## Portal Works
 
-Each starting corner has a portal two tiles away. Stop on a pad for about half a second, or hold **E** on the keyboard or **RB** (right bumper) on a controller for a quicker jump to the pad with the matching color and dot count. Just walking across a pad does nothing. Step off and back on to jump automatically again, or release and hold the button to return. Other players don't block an exit, but a regular bomb or active fire does. Only players travel; blasts and projectiles do not. Bots can use a pad when it offers a safe shortcut toward crates.
+Each starting corner has a portal two tiles away. Stop on a pad for about half a second, or hold **E** on the keyboard or **RB** (right bumper) on a controller for a quicker jump to the pad with the matching color and dot count. Just walking across a pad does nothing. Step off and back on to jump automatically again, or release and hold the button to return. Other players don't block an exit, but a regular bomb or active fire does. Only players travel; blasts, projectiles and kicked bombs do not. Bots can use a pad when it offers a safe shortcut toward crates.
+
+## Push upgrade
+
+Pick up the mint-green bomb-and-arrow badge to unlock **Push** for the rest of the round. Walk into a regular planted bomb with the movement controls to kick it in that direction. There has to be room to start the slide. It explodes when it hits a wall, crate, player or another bomb, or when the original fuse runs out, whichever comes first. The blast can still hurt you. Ice traps can't be kicked and a kicked bomb doesn't travel through portals.
+
+Push doesn't replace your current ability or stack. After you pick it up, crates you break won't roll Push again. If another Push is already on the ground, you leave it for a player who hasn't unlocked it.
 
 ## Crate drops
 
 Edit [`crate_drops.json`](crate_drops.json) and restart the game to apply changes. Each destroyed crate rolls `drop_chance_percent` (0–100) once. When a crate drops an item, its chance of being a particular item is that item's weight divided by the sum of all eligible weights. Weights must be nonnegative whole numbers. Set a weight to 0 to remove that pickup.
 
-The default is a 90% drop chance and a total weight of 48. With everything enabled, a weight-10 item gets 10/48 of drops (18.75% of all crates), and a weight-4 item gets 4/48 of drops (7.5% of all crates). Items disabled in Match Setup don't count toward the total. If no eligible items have a positive weight, crates drop nothing.
+The default is a 90% drop chance. With all drops eligible, Push has weight 6 out of 54, or 10% per crate. Items disabled in Match Setup don't count toward the total. Push is also excluded for anyone who already has it, or if no active human needs it. Older configuration files without a `push` weight still load; add the weight to enable that drop. If no eligible items have a positive weight, crates drop nothing.
 
 ## NPC difficulty
 

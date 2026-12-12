@@ -15,8 +15,8 @@ class CrateDropTests(unittest.TestCase):
         rules = load_drop_rules()
         self.assertEqual(rules.chance_percent, 90)
         counts = Counter(rules.roll(Mock(random=lambda: .8999, randrange=lambda _: i))
-                         for i in range(48))
-        self.assertEqual(counts, {"B": 10, "F": 10, "S": 10, "L": 4, "R": 4, "T": 10})
+                         for i in range(54))
+        self.assertEqual(counts, {"B": 10, "F": 10, "S": 10, "L": 4, "R": 4, "T": 10, "P": 6})
         rng = Mock()
         rng.random.return_value = .90
         self.assertIsNone(rules.roll(rng))
@@ -28,7 +28,7 @@ class CrateDropTests(unittest.TestCase):
         with patch.object(arena.rng, "random", return_value=.8999), \
              patch.object(arena.rng, "randrange", return_value=39) as weighted_roll:
             arena.destroy_crate(cell)
-        weighted_roll.assert_called_once_with(40)
+        weighted_roll.assert_called_once_with(46)
         self.assertEqual(arena.items[cell], "T")
         self.assertNotIn(cell, arena.crates)
 
