@@ -8,9 +8,10 @@ python blast_arena.py
 ```
 
 - **Lobby:** Press **A** on each controller or **Space** on the keyboard to claim a seat. Unclaimed seats are NPCs. Press the Xbox **Menu** (☰) button or **Enter** to continue.
-- **Match setup:** Use the D-pad, left stick or arrow keys to navigate, and **A**, **Space** or left/right to change a setting. Choose Normal, Random Maze or Portal Works, and toggle laser/rocket drops and slow-bomb drops independently. Regular bombs and bomb/speed upgrades stay enabled. Press **Menu** or **Enter** to start, or **B** or **Esc** to return to the lobby.
+- **Match setup:** Use the D-pad, left stick or arrow keys to navigate, and **A**, **Space** or left/right to change a setting. Choose Normal, Random Maze, Portal Works or Maze + Portals, and toggle laser/rocket drops and slow-bomb drops independently. Regular bombs and bomb/speed upgrades stay enabled. Press **Menu** or **Enter** to start, or **B** or **Esc** to return to the lobby.
 - **In game:** Move with the left stick, D-pad, WASD or arrow keys. Press **A** or **Space** to use your current ability. Press **Menu** or **P** to pause.
 - **Display:** Click **Fullscreen** in the lobby, Match Setup or pause menu. Press **F11** or the Xbox **View** button to toggle it at any time without restarting the round. Switching back restores your previous window size.
+- **Audio:** Click **Audio settings** in the lobby, Match Setup or pause menu, or press **F2** / Xbox **Y** there. Switch the soundtrack on or off and change music and sound effects independently. Preferences are saved on this computer. The original loop, *Undertow Circuit*, plays continuously and quiets down while paused.
 
 In Match Setup, press **F1** or controller **X** to show the debug crate-weight editor. Use up/down to select a row and left/right (or the on-screen minus/plus buttons) to change its weight. The percentages are shares of item drops, not chances per crate. These overrides apply to rounds started with debug mode on, and **Reset weights** restores the JSON defaults. Nothing is written to the file.
 
@@ -21,6 +22,8 @@ Slow bombs use a snowflake icon on the board, in drops, and in the HUD. Planted 
 ## Portal Works
 
 Each starting corner has a portal two tiles away. Stop on a pad for about half a second, or hold **E** on the keyboard or **RB** (right bumper) on a controller for a quicker jump to the pad with the matching color and dot count. Just walking across a pad does nothing. Step off and back on to jump automatically again, or release and hold the button to return. Other players don't block an exit, but a regular bomb or active fire does. Only players travel; blasts, projectiles and kicked bombs do not. Bots can use a pad when it offers a safe shortcut toward crates.
+
+**Maze + Portals** puts two linked pairs in a newly generated Random Maze. Each corner has a path to a pad three to five steps away, with no crates blocking that route. **Random Maze** still has no portals.
 
 ## Push upgrade
 

@@ -7,6 +7,8 @@ from dataclasses import dataclass
 import pygame as pg
 
 import arena_art as art
+from arena_audio import Audio
+from arena_settings import AudioOptions
 from crate_drop_rules import BASE_PICKUPS, DropConfigError, DropRules, load_drop_rules
 
 COLS, ROWS, TILE = 17, 15, 42
@@ -26,8 +28,8 @@ NPC_PROFILES = {
 }
 NPC_DIFFICULTIES = tuple(NPC_PROFILES)
 HARD_REACTION_TIME = 0.24
-PAD_ACTIONS = ("bomb", "pause", "laser", "rocket", "portal", "fullscreen")
-PAD_BUTTONS = (0, 7, 1, 2, 5, 6)
+PAD_ACTIONS = ("bomb", "pause", "laser", "rocket", "portal", "fullscreen", "audio")
+PAD_BUTTONS = (0, 7, 1, 2, 5, 6, 3)
 STANDARD_PAD_BUTTONS = {
     pg.CONTROLLER_BUTTON_A: "bomb",
     pg.CONTROLLER_BUTTON_START: "pause",
@@ -35,12 +37,17 @@ STANDARD_PAD_BUTTONS = {
     pg.CONTROLLER_BUTTON_X: "rocket",
     pg.CONTROLLER_BUTTON_RIGHTSHOULDER: "portal",
     pg.CONTROLLER_BUTTON_BACK: "fullscreen",
+    pg.CONTROLLER_BUTTON_Y: "audio",
 }
 SETUP_BUTTON = pg.Rect(340, 516, 320, 56)
 START_BUTTON = pg.Rect(340, 579, 320, 56)
 BACK_BUTTON = pg.Rect(200, 579, 128, 56)
 FULLSCREEN_BUTTON = pg.Rect(788, 24, 188, 38)
-DISPLAY_MENU_STATES = ("players", "controls", "setup", "pause")
+AUDIO_BUTTON = pg.Rect(588, 24, 188, 38)
+AUDIO_BACK = pg.Rect(413, 542, 174, 50)
+AUDIO_FIELDS = (("music_enabled", "Soundtrack"), ("music_volume", "Music volume"),
+                ("sfx_volume", "Effects volume"))
+DISPLAY_MENU_STATES = ("players", "controls", "setup", "pause", "audio")
 MENU_KEYS = {
     pg.K_LEFT: (-1, 0), pg.K_a: (-1, 0), pg.K_RIGHT: (1, 0), pg.K_d: (1, 0),
     pg.K_UP: (0, -1), pg.K_w: (0, -1), pg.K_DOWN: (0, 1), pg.K_s: (0, 1),
@@ -63,6 +70,7 @@ MAPS = {
     "normal": ("Normal", "Classic arena with fixed pillars."),
     "random": ("Random Maze", "A fresh maze each match."),
     "portal": ("Portal Works", "Two pairs of pads link opposite corners."),
+    "maze_portals": ("Maze + Portals", "A fresh maze with two pairs of linked pads."),
 }
 PORTAL_HOLD = 0.30
 PORTAL_STAND = 0.45
@@ -154,7 +162,7 @@ def special_drop_codes(weapons, slow_bombs):
 
 class Arena:
     def __init__(self, humans=1, seed=None, map_type="normal", *,
-                 weapons=True, slow_bombs=True, npc_difficulty="medium", drop_rules=None):
+                 weapons=True, slow_bombs=True, npc_difficulty="medium", drop_rules=None, sound=None):
         if npc_difficulty not in NPC_DIFFICULTIES:
             raise ValueError(f"Unknown NPC difficulty: {npc_difficulty}")
         self.npc_difficulty = npc_difficulty
@@ -172,13 +180,16 @@ class Arena:
         if map_type == "portal":
             self.build_portal_works()
         else:
-            self.build_standard_layout(map_type)
+            self.build_standard_layout("random" if map_type == "maze_portals" else map_type)
+            if map_type == "maze_portals":
+                self.build_maze_portals()
 
         self.players = [
             Player(x, y, i, i < humans, facing=(1 if x == 1 else -1, 0))
             for i, (x, y) in enumerate(SPAWNS)
         ]
         self.human_count = humans
+        self.sound = sound
         self.bombs = []
         self.rockets = []
         self.beams = []
@@ -193,6 +204,10 @@ class Arena:
         self.finished = False
         self.result = ""
 
+    def cue(self, name, cell):
+        if self.sound is not None:
+            self.sound(name, 2 * cell[0] / (COLS - 1) - 1)
+
     def build_portal_works(self):
         layout = {(x, y): mark for y, row in enumerate(PORTAL_WORKS)
                   for x, mark in enumerate(row)}
@@ -200,8 +215,37 @@ class Arena:
         self.crates = {cell for cell, mark in layout.items() if mark == "+"}
         for mark in ("1", "2"):
             left, right = (cell for cell, m in layout.items() if m == mark)
-            self.portals.update({left: right, right: left})
-            self.portal_marks.update({left: int(mark), right: int(mark)})
+            self.link_portals(left, right, int(mark))
+
+    def link_portals(self, left, right, mark):
+        self.portals.update({left: right, right: left})
+        self.portal_marks.update({left: mark, right: mark})
+
+    def build_maze_portals(self):
+        pads = []
+        for spawn in SPAWNS:
+            paths = {spawn: ()}
+            queue = deque([spawn])
+            while queue:
+                current = queue.popleft()
+                route = paths[current]
+                if len(route) == 5:
+                    continue
+                x, y = current
+                for dx, dy in DIRS:
+                    nxt = (x + dx, y + dy)
+                    if nxt not in paths and nxt not in self.walls:
+                        paths[nxt] = (*route, nxt)
+                        queue.append(nxt)
+            # Favor unblocked approaches; clear just this route if crates obstruct it.
+            choices = [cell for cell, route in paths.items() if 3 <= len(route) <= 5]
+            fewest_crates = min(sum(cell in self.crates for cell in paths[c]) for c in choices)
+            pad = self.rng.choice([c for c in choices
+                                   if sum(cell in self.crates for cell in paths[c]) == fewest_crates])
+            self.crates.difference_update(paths[pad])
+            pads.append(pad)
+        self.link_portals(*pads[:2], 1)
+        self.link_portals(*pads[2:], 2)
 
     def build_standard_layout(self, map_type):
         if map_type == "random":
@@ -391,6 +435,7 @@ class Arena:
         bomb.pos = next_cell
         bomb.slide_direction = direction
         bomb.slide_wait = PUSH_STEP
+        self.cue("kick", cell)
         return True
 
     def slide_bomb(self, bomb, dt):
@@ -479,6 +524,7 @@ class Arena:
         p.portal_charging = None
         p.portal_arrival = destination
         p.portal_latched = held
+        self.cue("portal", destination)
         self.enter_tile(p)
         return True
 
@@ -502,6 +548,8 @@ class Arena:
         if self.items.get(p.pos) == "P" and (not p.human or p.can_push):
             return  # Leave it for a player who doesn't have the unlock yet.
         item = self.items.pop(p.pos, None)
+        if item is not None:
+            self.cue("pickup", p.pos)
         if item == "P":
             p.can_push = True
         elif item == "B":
@@ -527,6 +575,7 @@ class Arena:
         noticed = frozenset(q.number for q in self.players
                             if not q.human and self.rng.random() < 0.5) if slow else frozenset()
         self.bombs.append(Bomb(p.pos, p.number, p.power, slow=slow, noticed_by=noticed))
+        self.cue("plant", p.pos)
         if slow:
             p.charges -= 1
             if p.charges <= 0:
@@ -540,6 +589,7 @@ class Arena:
     def eliminate(self, player, owner):
         if player.alive:
             player.alive = False
+            self.cue("hurt", player.pos)
             if owner != player.number:
                 self.award(owner, 1000)
 
@@ -571,10 +621,12 @@ class Arena:
         if weapon != p.ability or p.charges <= 0:
             return
         if weapon == "rocket":
+            self.cue("shoot", p.pos)
             p.charges -= 1
             self.rockets.append(Rocket(p.pos, p.facing, owner=p.number, origin=p.pos))
             p.weapon_cooldown = 0.8
         elif weapon == "laser":
+            self.cue("shoot", p.pos)
             p.charges -= 1
             dx, dy = p.facing
             x, y = p.pos
@@ -603,6 +655,7 @@ class Arena:
         self.shoot(p, p.ability)
 
     def explode(self, pos, power, slow=False, owner=None, *, planted=True):
+        self.cue("freeze" if slow else "blast", pos)
         cells = {pos} if slow else self.rays(pos, power)
         if not slow:
             self.blast_visuals.append((pos, frozenset(cells), 0.65, planted))
@@ -1257,7 +1310,14 @@ class Game:
         self.pad_menu_directions = [(0, 0)] * 4
         self.debug = False
         self.state = "players"
-        self.arena = Arena(drop_rules=self.drop_rules)
+        self.audio = Audio()
+        self.audio_options = AudioOptions.load()
+        self.audio_scene = "menu"
+        self.audio_return = "players"
+        self.audio_focus = 0
+        self.apply_audio_options()
+        self.announced_result = False
+        self.arena = Arena(drop_rules=self.drop_rules, sound=self.audio.play)
         self.running = True
         self.notice = ""
         self.binding = None
@@ -1272,6 +1332,61 @@ class Game:
         )
         self.canvas.blit(surf, position)
 
+    def apply_audio_options(self):
+        opts = self.audio_options
+        self.audio.set_music(opts.music_enabled, opts.music_volume / 100)
+        self.audio.set_sfx_volume(opts.sfx_volume / 100)
+
+    def toggle_audio(self):
+        if self.state == "audio":
+            self.state = self.audio_return
+        else:
+            self.audio_return, self.state = self.state, "audio"
+            self.audio_focus = 0
+            self.pad_menu_directions = [self.pads.direction(i) for i in range(4)]
+        self.audio.play("click")
+
+    def audio_rect(self, row):
+        return pg.Rect(200, 239 + row * 84, 600, 68)
+
+    def audio_adjust_rect(self, row, step):
+        rect = self.audio_rect(row)
+        return pg.Rect(rect.right - (165 if step < 0 else 54), rect.y + 15, 36, 38)
+
+    def adjust_audio(self, step):
+        field, _ = AUDIO_FIELDS[self.audio_focus]
+        current = getattr(self.audio_options, field)
+        value = not current if isinstance(current, bool) else max(0, min(100, current + 5 * step))
+        if current == value:
+            return
+        setattr(self.audio_options, field, value)
+        self.apply_audio_options()
+        self.audio.play("click")
+        if not self.audio_options.save():
+            self.notice = "Volume changed for this session; preferences could not be saved."
+
+    def move_audio_focus(self, direction):
+        dx, dy = direction
+        if dy:
+            self.audio_focus = (self.audio_focus + dy) % len(AUDIO_FIELDS)
+        elif dx:
+            self.adjust_audio(dx)
+
+    def handle_audio_click(self, click):
+        if AUDIO_BACK.collidepoint(click):
+            self.toggle_audio()
+            return
+        for row in range(len(AUDIO_FIELDS)):
+            if self.audio_rect(row).collidepoint(click):
+                self.audio_focus = row
+                for step in (-1, 1):
+                    if self.audio_adjust_rect(row, step).collidepoint(click):
+                        self.adjust_audio(step)
+                        return
+                if row == 0:
+                    self.adjust_audio(1)
+                return
+
     def start(self):
         if any(isinstance(device, int) and not self.pads.slots[device]
                for device in self.claims):
@@ -1280,14 +1395,17 @@ class Game:
         self.arena = Arena(
             sum(device is not None for device in self.claims), map_type=self.map_type,
             weapons=self.weapons, slow_bombs=self.slow_bombs,
-            npc_difficulty=self.npc_difficulty, drop_rules=self.match_drop_rules(),
+            npc_difficulty=self.npc_difficulty, drop_rules=self.match_drop_rules(), sound=self.audio.play,
         )
         for player, device in zip(self.arena.players, self.claims):
             player.human = device is not None
         self.state = "play"
+        self.announced_result = False
+        self.audio.play("click")
         self.notice = ""
 
     def open_setup(self):
+        self.audio.play("click")
         self.state = "setup"
         self.setup_focus = 0
         self.pad_menu_directions = [self.pads.direction(i) for i in range(4)]
@@ -1378,9 +1496,13 @@ class Game:
             direction = self.pads.direction(slot)
             if direction != self.pad_menu_directions[slot]:
                 self.pad_menu_directions[slot] = direction
-                self.move_setup_focus(direction)
+                if self.state == "audio":
+                    self.move_audio_focus(direction)
+                else:
+                    self.move_setup_focus(direction)
 
     def go_to_lobby(self):
+        self.audio.play("click")
         self.state = "players"
         self.notice = ""
 
@@ -1389,6 +1511,7 @@ class Game:
             self.notice = "This device has already joined."
         elif None in self.claims:
             self.claims[self.claims.index(None)] = device
+            self.audio.play("click")
             self.notice = ""
         else:
             self.notice = "All four characters are claimed."
@@ -1424,7 +1547,7 @@ class Game:
         return (x - rect.left) * WIDTH / rect.width, (y - rect.top) * HEIGHT / rect.height
 
     def events(self):
-        if self.state == "setup":
+        if self.state in ("setup", "audio"):
             self.poll_setup_pads()
 
         for e in pg.event.get():
@@ -1441,7 +1564,8 @@ class Game:
                 ]
                 self.pads.remove(e.instance_id)
 
-                if self.state in ("players", "setup"):
+                menu_state = self.audio_return if self.state == "audio" else self.state
+                if menu_state in ("players", "setup"):
                     if any(device in lost for device in self.claims):
                         self.go_to_lobby()
                         self.notice = "Controller disconnected. Reconnect and join again."
@@ -1480,9 +1604,17 @@ class Game:
                 self.toggle_fullscreen()
                 continue
 
+            if (self.state in DISPLAY_MENU_STATES
+                    and (key == pg.K_F2 or action == "audio"
+                         or AUDIO_BUTTON.collidepoint(self.menu_click(e)))):
+                self.toggle_audio()
+                continue
+
             if key == pg.K_ESCAPE:
                 if self.binding:
                     self.binding = None
+                elif self.state == "audio":
+                    self.toggle_audio()
                 elif self.state in ("controls", "setup"):
                     self.go_to_lobby()
                 elif self.state == "players":
@@ -1527,6 +1659,16 @@ class Game:
                     self.change_setup_value(1, confirm=True)
                 elif click != (-1, -1):
                     self.handle_setup_click(click)
+
+            elif self.state == "audio":
+                if action == "laser" or key == pg.K_BACKSPACE:
+                    self.toggle_audio()
+                elif key in MENU_KEYS:
+                    self.move_audio_focus(MENU_KEYS[key])
+                elif key in (pg.K_SPACE, pg.K_RETURN) or action == "bomb":
+                    self.adjust_audio(1)
+                else:
+                    self.handle_audio_click(self.menu_click(e))
 
             elif self.state == "pause":
                 if key == pg.K_m:
@@ -1611,6 +1753,12 @@ class Game:
         self.arena.use_ability(p)
 
     def update(self, dt):
+        scene = ("pause" if (self.state == "pause" or
+                             (self.state == "audio" and self.audio_return == "pause"))
+                 else "versus" if self.state == "play" else "menu")
+        if scene != self.audio_scene:
+            self.audio_scene = scene
+            self.audio.set_scene(scene)
         if self.state == "play":
             held = set()
             if self.arena.portals:
@@ -1620,6 +1768,9 @@ class Game:
                             or (isinstance(device, int) and self.pads.portal_held(device))):
                         held.add(i)
             self.arena.update(dt, self.directions(), portal_holds=held)
+            if self.arena.finished and not self.announced_result:
+                self.announced_result = True
+                self.audio.play("victory" if any(p.alive and p.human for p in self.arena.players) else "defeat")
 
     def panel(
         self, rect, color=(24, 34, 54), border=(46, 63, 87)
@@ -1638,6 +1789,8 @@ class Game:
             self.draw_menu()
         elif self.state == "setup":
             self.draw_setup()
+        elif self.state == "audio":
+            self.draw_audio()
         else:
             self.draw_arena()
 
@@ -1672,6 +1825,13 @@ class Game:
 
         if self.state in DISPLAY_MENU_STATES:
             self.draw_fullscreen_button()
+            rect = AUDIO_BUTTON
+            self.panel(rect, border=COLORS[0] if self.state == "audio" else (143, 161, 187))
+            self.text("Audio settings", rect.x + 12, rect.y + 11, 20)
+            y_badge = pg.Rect(rect.right - 58, rect.y + 8, 24, 22)
+            pg.draw.rect(self.canvas, (28, 44, 62), y_badge, border_radius=11)
+            self.text("Y", *y_badge.center, 20, COLORS[2], True)
+            self.text("F2", rect.right - 19, rect.centery, 20, COLORS[0], True)
 
         viewport = self.viewport()
         scaled = pg.transform.smoothscale(self.canvas, viewport.size)
@@ -1688,6 +1848,42 @@ class Game:
         keycap = pg.Rect(rect.right - 49, rect.y + 8, 37, 22)
         pg.draw.rect(self.canvas, (28, 44, 62), keycap, border_radius=5)
         self.text("F11", *keycap.center, 20, accent, True)
+
+    def draw_audio(self):
+        self.text("03   /   PREFERENCES", 500, 101, 20, COLORS[0], True)
+        self.text("AUDIO SETTINGS", 500, 150, 78, (228, 245, 255), True)
+        self.text("Undertow Circuit  /  Original synth soundtrack", 500, 199, 24, (169, 188, 208), True)
+        for row, (field, label) in enumerate(AUDIO_FIELDS):
+            rect = self.audio_rect(row)
+            active = self.audio_focus == row
+            self.panel(rect, (30, 56, 76) if active else (24, 34, 54),
+                       COLORS[0] if active else (46, 63, 87))
+            self.text(label, rect.x + 20, rect.centery - 10, 28,
+                      COLORS[0] if active else (219, 230, 246))
+            value = getattr(self.audio_options, field)
+            if isinstance(value, bool):
+                display = "On" if value else "Off"
+            else:
+                track = pg.Rect(rect.x + 205, rect.centery - 4, 195, 8)
+                pg.draw.rect(self.canvas, (49, 69, 92), track, border_radius=4)
+                fill = track.copy()
+                fill.width = round(track.width * value / 100)
+                if fill.width:
+                    pg.draw.rect(self.canvas, COLORS[0], fill, border_radius=4)
+                display = f"{value}%"
+            self.text(display, rect.right - 91, rect.centery, 24, center=True)
+            for step, glyph in ((-1, "−"), (1, "+")):
+                button = self.audio_adjust_rect(row, step)
+                self.panel(button)
+                self.text(glyph, *button.center, 24, COLORS[0], True)
+        self.panel(AUDIO_BACK, border=COLORS[0])
+        self.draw_hints(AUDIO_BACK.centery, ("B", "Esc", "Back"))
+        self.draw_hints(635, ("D-pad", "Arrows", "Navigate / adjust"), ("A", "Enter", "Change"))
+        if not self.audio.ready:
+            self.text("No audio device available. You can still change your preferences.",
+                      500, 685, 24, COLORS[2], True)
+        if self.notice:
+            self.text(self.notice, 500, 715, 20, COLORS[2], True)
 
     def draw_menu(self):
         self.text("BLAST ARENA", 502, 118, 78, (3, 8, 15), True)
@@ -1814,7 +2010,8 @@ class Game:
         a = self.arena
         self.text("BLAST ARENA", 28, 24, 36)
         self.text(
-            "PORTAL WORKS   /   STAND ON A PAD OR HOLD E / RB" if a.portals else "LAST PLAYER STANDING",
+            (f"{MAPS[a.map_type][0].upper()}   /   STAND ON A PAD OR HOLD E / RB"
+             if a.portals else "LAST PLAYER STANDING"),
             30, 64, 20, (143, 161, 187)
         )
         self.text(
