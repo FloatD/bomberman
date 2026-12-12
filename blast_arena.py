@@ -7,13 +7,17 @@ from dataclasses import dataclass
 import pygame as pg
 
 import arena_art as art
+import rogue_art
 from arena_audio import Audio
 from arena_settings import AudioOptions
+from rogue_run import MAX_LEVEL, ROGUE_COLS, ROGUE_ROWS, SLIDE_TIME, RogueRun
 from crate_drop_rules import BASE_PICKUPS, DropConfigError, DropRules, load_drop_rules
 
-COLS, ROWS, TILE = 17, 15, 42
-WIDTH, HEIGHT = 1000, 760
-OX, OY = 28, 102
+COLS, ROWS, TILE = 17, 15, 40
+WIDTH, HEIGHT = 1280, 720
+CX = WIDTH // 2
+OX, OY = 148, 88
+ROGUE_OX = (WIDTH - ROGUE_COLS * TILE) // 2
 DIRS = [(0, -1), (0, 1), (-1, 0), (1, 0)]
 STARTER_POWER = 1
 MOVE_SPEED = 2
@@ -39,15 +43,15 @@ STANDARD_PAD_BUTTONS = {
     pg.CONTROLLER_BUTTON_BACK: "fullscreen",
     pg.CONTROLLER_BUTTON_Y: "audio",
 }
-SETUP_BUTTON = pg.Rect(340, 516, 320, 56)
-START_BUTTON = pg.Rect(340, 579, 320, 56)
-BACK_BUTTON = pg.Rect(200, 579, 128, 56)
-FULLSCREEN_BUTTON = pg.Rect(788, 24, 188, 38)
-AUDIO_BUTTON = pg.Rect(588, 24, 188, 38)
-AUDIO_BACK = pg.Rect(413, 542, 174, 50)
+SETUP_BUTTON = pg.Rect(CX - 160, 505, 320, 56)
+START_BUTTON = pg.Rect(CX - 160, 580, 320, 56)
+BACK_BUTTON = pg.Rect(CX - 300, 580, 128, 56)
+FULLSCREEN_BUTTON = pg.Rect(WIDTH - 212, 24, 188, 38)
+AUDIO_BUTTON = pg.Rect(WIDTH - 412, 24, 188, 38)
+DISPLAY_MENU_STATES = ("players", "controls", "setup", "pause", "audio")
 AUDIO_FIELDS = (("music_enabled", "Soundtrack"), ("music_volume", "Music volume"),
                 ("sfx_volume", "Effects volume"))
-DISPLAY_MENU_STATES = ("players", "controls", "setup", "pause", "audio")
+AUDIO_BACK = pg.Rect(CX - 87, 543, 174, 50)
 MENU_KEYS = {
     pg.K_LEFT: (-1, 0), pg.K_a: (-1, 0), pg.K_RIGHT: (1, 0), pg.K_d: (1, 0),
     pg.K_UP: (0, -1), pg.K_w: (0, -1), pg.K_DOWN: (0, 1), pg.K_s: (0, 1),
@@ -57,8 +61,8 @@ PICKUP_LABELS = {
     "B": "Extra bomb", "F": "Longer blast", "S": "Speed boost",
     "L": "Laser pistol", "R": "Rocket launcher", "T": "Slow bomb", "P": "Push",
 }
-DEBUG_WEIGHT_PANEL = pg.Rect(556, 204, 406, 350)
-RESET_WEIGHTS = pg.Rect(572, 505, 374, 32)
+DEBUG_WEIGHT_PANEL = pg.Rect(713, 221, 406, 350)
+RESET_WEIGHTS = pg.Rect(729, 522, 374, 32)
 COLORS = [
     (73, 220, 255),
     (255, 107, 173),
@@ -124,6 +128,8 @@ class Player:
     portal_latched: bool = False
     portal_blocked: bool = False
     can_push: bool = False
+    hp: int = 3
+    invulnerable: float = 0.0
 
     @property
     def pos(self):
@@ -161,6 +167,10 @@ def special_drop_codes(weapons, slow_bombs):
 
 
 class Arena:
+    cols, rows = COLS, ROWS
+    is_rogue = False
+    burn_pickups = True
+
     def __init__(self, humans=1, seed=None, map_type="normal", *,
                  weapons=True, slow_bombs=True, npc_difficulty="medium", drop_rules=None, sound=None):
         if npc_difficulty not in NPC_DIFFICULTIES:
@@ -174,6 +184,7 @@ class Arena:
         ))
         self.rng = random.Random(seed)
         self.map_type = map_type
+        self.sound = sound
         self.portals = {}
         self.portal_marks = {}
         self.portal_flashes = {}
@@ -189,7 +200,12 @@ class Arena:
             for i, (x, y) in enumerate(SPAWNS)
         ]
         self.human_count = humans
-        self.sound = sound
+        self.time = 180.0
+        self.finished = False
+        self.result = ""
+        self.reset_hazards()
+
+    def reset_hazards(self):
         self.bombs = []
         self.rockets = []
         self.beams = []
@@ -200,13 +216,10 @@ class Arena:
         self.slow_owner = {}
         self.slow_scored = {}
         self.items = {}
-        self.time = 180.0
-        self.finished = False
-        self.result = ""
 
     def cue(self, name, cell):
         if self.sound is not None:
-            self.sound(name, 2 * cell[0] / (COLS - 1) - 1)
+            self.sound(name, 2 * cell[0] / (self.cols - 1) - 1)
 
     def build_portal_works(self):
         layout = {(x, y): mark for y, row in enumerate(PORTAL_WORKS)
@@ -310,7 +323,7 @@ class Arena:
         for dx, dy in DIRS:
             for step in range(1, power + 1):
                 cell = pos[0] + dx * step, pos[1] + dy * step
-                if cell in self.walls:
+                if not self.in_bounds(cell) or cell in self.walls:
                     break
                 cells.add(cell)
                 if cell in self.crates:
@@ -379,10 +392,12 @@ class Arena:
                 remaining.remove(bomb)
         return danger
 
+    def in_bounds(self, cell):
+        return 0 <= cell[0] < self.cols and 0 <= cell[1] < self.rows
+
     def walkable(self, cell):
         return (
-            0 <= cell[0] < COLS
-            and 0 <= cell[1] < ROWS
+            self.in_bounds(cell)
             and cell not in self.walls
             and cell not in self.crates
             and all(b.pos != cell or b.slow for b in self.bombs)
@@ -524,8 +539,8 @@ class Arena:
         p.portal_charging = None
         p.portal_arrival = destination
         p.portal_latched = held
-        self.cue("portal", destination)
         self.enter_tile(p)
+        self.cue("portal", destination)
         return True
 
     def bot_wants_portal(self, p):
@@ -548,19 +563,19 @@ class Arena:
         if self.items.get(p.pos) == "P" and (not p.human or p.can_push):
             return  # Leave it for a player who doesn't have the unlock yet.
         item = self.items.pop(p.pos, None)
-        if item is not None:
-            self.cue("pickup", p.pos)
         if item == "P":
             p.can_push = True
         elif item == "B":
-            p.capacity = min(5, p.capacity + 1)
+            p.capacity = min(MAX_LEVEL, p.capacity + 1)
         elif item == "F":
-            p.power = min(8, p.power + 1)
+            p.power = min(MAX_LEVEL, p.power + 1)
         elif item == "S":
-            p.speed = min(4, p.speed + 1)
+            p.speed = min(MAX_LEVEL - 1, p.speed + 1)
         elif item in WEAPON_ABILITIES and item in self.enabled_specials:
             p.ability = WEAPON_ABILITIES[item]
             p.charges = WEAPON_CHARGES
+        if item is not None:
+            self.cue("pickup", p.pos)
 
     def place(self, p):
         if (
@@ -574,7 +589,7 @@ class Arena:
         slow = p.ability == "slow bomb"
         noticed = frozenset(q.number for q in self.players
                             if not q.human and self.rng.random() < 0.5) if slow else frozenset()
-        self.bombs.append(Bomb(p.pos, p.number, p.power, slow=slow, noticed_by=noticed))
+        self.bombs.append(Bomb(p.pos, p.number, min(p.power, MAX_LEVEL), slow=slow, noticed_by=noticed))
         self.cue("plant", p.pos)
         if slow:
             p.charges -= 1
@@ -633,7 +648,7 @@ class Arena:
             while True:
                 x, y = x + dx, y + dy
                 cell = x, y
-                if cell in self.walls:
+                if not self.in_bounds(cell) or cell in self.walls:
                     break
                 if cell in self.crates:
                     self.destroy_crate(cell, p.number)
@@ -641,13 +656,16 @@ class Arena:
                 for bomb in self.bombs:
                     if bomb.pos == cell:
                         bomb.fuse = 0
-                for opponent in self.players:
-                    if opponent.alive and opponent.pos == cell:
-                        self.eliminate(opponent, p.number)
+                self.laser_hit(cell, p.number)
             self.beams.append((p.pos, cell, 0.14))
             p.weapon_cooldown = 0.45
         if p.charges == 0:
             p.ability = "bomb"
+
+    def laser_hit(self, cell, owner):
+        for opponent in self.players:
+            if opponent.alive and opponent.pos == cell:
+                self.eliminate(opponent, owner)
 
     def use_ability(self, p):
         if p.ability in ("bomb", "slow bomb"):
@@ -655,8 +673,8 @@ class Arena:
         self.shoot(p, p.ability)
 
     def explode(self, pos, power, slow=False, owner=None, *, planted=True):
+        cells = {pos} if slow else self.rays(pos, min(power, MAX_LEVEL))
         self.cue("freeze" if slow else "blast", pos)
-        cells = {pos} if slow else self.rays(pos, power)
         if not slow:
             self.blast_visuals.append((pos, frozenset(cells), 0.65, planted))
         for cell in cells:
@@ -665,7 +683,8 @@ class Arena:
                 self.slow_owner[cell] = owner
                 self.slow_scored[cell] = set()
             else:
-                self.items.pop(cell, None)
+                if self.burn_pickups:
+                    self.items.pop(cell, None)
                 self.destroy_crate(cell, owner)
                 self.fire[cell] = 0.65
                 self.fire_owner[cell] = owner
@@ -678,6 +697,12 @@ class Arena:
                 if player.alive and player.pos in cells:
                     self.eliminate(player, owner)
         return cells
+
+    def rocket_target_at(self, cell):
+        return False
+
+    def rocket_can_hit_player(self, player, rocket):
+        return player.alive
 
     def update_rockets(self, dt, previous_positions=None):
         active = []
@@ -695,7 +720,8 @@ class Arena:
                 if any(b.pos == cell and not b.slow for b in self.bombs):
                     self.explode(cell, STARTER_POWER, owner=rocket.owner, planted=False)
                     break
-                if any(p.alive and p.pos == cell for p in self.players):
+                if (self.rocket_target_at(cell) or any(p.pos == cell and self.rocket_can_hit_player(p, rocket)
+                                                       for p in self.players)):
                     self.explode(cell, STARTER_POWER, owner=rocket.owner, planted=False)
                     break
                 rocket.step_timer += ROCKET_STEP
@@ -704,7 +730,7 @@ class Arena:
                 end = (rocket.pos[0] + dx * progress, rocket.pos[1] + dy * progress)
                 hit = None
                 for player in self.players:
-                    if not player.alive:
+                    if not self.rocket_can_hit_player(player, rocket):
                         continue
                     if player.number == rocket.owner and rocket.pos == rocket.origin:
                         continue
@@ -1155,6 +1181,9 @@ class Arena:
             if p.alive and p.pos in self.fire:
                 self.eliminate(p, self.fire_owner.get(p.pos))
 
+        self.check_round_end()
+
+    def check_round_end(self):
         alive = [p for p in self.players if p.alive]
         humans_eliminated = self.human_count > 0 and not any(p.human for p in alive)
         if humans_eliminated:
@@ -1166,6 +1195,10 @@ class Arena:
                 f"PLAYER {alive[0].number + 1} WINS"
                 if len(alive) == 1 else "DRAW"
             )
+
+
+class RogueArena(RogueRun, Arena):
+    burn_pickups = False
 
 
 class Controllers:
@@ -1286,7 +1319,15 @@ class Game:
     def __init__(self):
         self.drop_rules = load_drop_rules()
         self.reset_debug_weights()
+        pg.mixer.pre_init(44100, -16, 2, 512)
         pg.init()
+        self.audio = Audio()
+        self.audio_options = AudioOptions.load()
+        self.apply_audio_options()
+        self.audio_scene = "menu"
+        self.audio_focus = 0
+        self.audio_return = "players"
+        self.announced_result = False
         self.screen = pg.display.set_mode(
             (WIDTH, HEIGHT), pg.RESIZABLE
         )
@@ -1303,6 +1344,7 @@ class Game:
         self.pads = Controllers()
         self.claims = [None] * 4
         self.map_type = "normal"
+        self.mode = "versus"
         self.weapons = True
         self.slow_bombs = True
         self.npc_difficulty = "medium"
@@ -1344,11 +1386,11 @@ class Game:
             self.audio_return, self.state = self.state, "audio"
             self.audio_focus = 0
             self.pad_menu_directions = [self.pads.direction(i) for i in range(4)]
+            self.notice = ""
         self.audio.play("click")
 
     def audio_rect(self, row):
-        return pg.Rect(200, 239 + row * 84, 600, 68)
-
+        return pg.Rect(CX - 300, 235 + row * 80, 600, 65)
     def audio_adjust_rect(self, row, step):
         rect = self.audio_rect(row)
         return pg.Rect(rect.right - (165 if step < 0 else 54), rect.y + 15, 36, 38)
@@ -1392,13 +1434,19 @@ class Game:
                for device in self.claims):
             self.notice = "A controller is disconnected. Reconnect it before starting."
             return
-        self.arena = Arena(
-            sum(device is not None for device in self.claims), map_type=self.map_type,
-            weapons=self.weapons, slow_bombs=self.slow_bombs,
-            npc_difficulty=self.npc_difficulty, drop_rules=self.match_drop_rules(), sound=self.audio.play,
-        )
-        for player, device in zip(self.arena.players, self.claims):
-            player.human = device is not None
+        options = dict(weapons=self.weapons, slow_bombs=self.slow_bombs,
+                       npc_difficulty=self.npc_difficulty, drop_rules=self.match_drop_rules(),
+                       sound=self.audio.play)
+        seats = [i for i, device in enumerate(self.claims) if device is not None]
+        if self.mode == "rogue":
+            if not seats:
+                self.claims[0] = "keyboard"  # Start solo without a separate join step.
+                seats = [0]
+            self.arena = RogueArena(seats=seats, **options)
+        else:
+            self.arena = Arena(len(seats), map_type=self.map_type, **options)
+            for player, device in zip(self.arena.players, self.claims):
+                player.human = device is not None
         self.state = "play"
         self.announced_result = False
         self.audio.play("click")
@@ -1410,19 +1458,38 @@ class Game:
         self.setup_focus = 0
         self.pad_menu_directions = [self.pads.direction(i) for i in range(4)]
         self.notice = ""
+        self.audio.play("click")
 
     def setup_rows(self):
+        mode = ("mode", "Game mode", (("versus", "Versus"), ("rogue", "Depth Run")),
+                "Outlast the other players." if self.mode == "versus"
+                else "Solo or co-op. Clear five randomized decks.")
+        drops = [
+            ("weapons", "Weapons", ((True, "On"), (False, "Off")),
+             "Enables laser and rocket pickups."),
+            ("slow_bombs", "Slow bombs", ((True, "On"), (False, "Off")),
+             "Enables ice trap pickups."),
+        ]
+        if self.mode == "rogue":
+            return [mode, *drops]
         return [
             ("map_type", "Map", tuple((key, name) for key, (name, _) in MAPS.items()),
              MAPS[self.map_type][1]),
-            ("weapons", "Weapons", ((True, "On"), (False, "Off")),
-             "Laser pistol and rocket launcher drops."),
-            ("slow_bombs", "Slow bombs", ((True, "On"), (False, "Off")),
-             "Slow-bomb drops. Regular bombs and upgrades stay on."),
+            *drops,
             ("npc_difficulty", "NPC difficulty",
              tuple((level, level.title()) for level in NPC_DIFFICULTIES),
              NPC_PROFILES[self.npc_difficulty]),
+            mode,
         ]
+
+    @property
+    def weight_editor_open(self):
+        return self.debug and self.mode == "versus"
+
+    def switch_mode(self):
+        self.mode = "rogue" if self.mode == "versus" else "versus"
+        self.setup_focus = next(i for i, row in enumerate(self.setup_rows()) if row[0] == "mode")
+        self.audio.play("click")
 
     def reset_debug_weights(self):
         defaults = dict(self.drop_rules.weights)
@@ -1439,19 +1506,23 @@ class Game:
             self.setup_focus = 0
 
     def setup_row_rect(self, row):
-        return pg.Rect(38 if self.debug else 200, 204 + row * 84,
-                       502 if self.debug else 600, 74)
+        return pg.Rect(CX - (485 if self.weight_editor_open else 300),
+                       221 + row * 69, 540 if self.weight_editor_open else 600, 62)
 
     def debug_weight_rect(self, index):
-        return pg.Rect(572, 266 + index * 34, 374, 31)
+        return pg.Rect(729, 283 + index * 34, 374, 31)
 
     def change_setup_value(self, step, *, confirm=False):
         rows = self.setup_rows()
         if self.setup_focus < len(rows):
             field, _, choices, _ = rows[self.setup_focus]
+            if field == "mode":
+                self.switch_mode()
+                return
             values = [value for value, _ in choices]
+            self.audio.play("click")
             setattr(self, field, values[(values.index(getattr(self, field)) + step) % len(values)])
-        elif self.debug:
+        elif self.weight_editor_open:
             index = self.setup_focus - len(rows)
             if index < len(PICKUP_LABELS):
                 item = tuple(PICKUP_LABELS)[index]
@@ -1462,7 +1533,7 @@ class Game:
     def move_setup_focus(self, direction):
         dx, dy = direction
         if dy:
-            count = len(self.setup_rows()) + (len(PICKUP_LABELS) + 1 if self.debug else 0)
+            count = len(self.setup_rows()) + (len(PICKUP_LABELS) + 1 if self.weight_editor_open else 0)
             self.setup_focus = (self.setup_focus + dy) % count
         elif dx:
             self.change_setup_value(dx)
@@ -1473,10 +1544,10 @@ class Game:
             rect = self.setup_row_rect(row)
             if rect.collidepoint(click):
                 self.setup_focus = row
-                minus_x = rect.right - (158 if self.debug else 195)
+                minus_x = rect.right - (170 if self.weight_editor_open else 195)
                 self.change_setup_value(-1 if abs(click[0] - minus_x) <= 20 else 1)
                 return
-        if not self.debug:
+        if not self.weight_editor_open:
             return
         for index in range(len(PICKUP_LABELS)):
             rect = self.debug_weight_rect(index)
@@ -1496,10 +1567,8 @@ class Game:
             direction = self.pads.direction(slot)
             if direction != self.pad_menu_directions[slot]:
                 self.pad_menu_directions[slot] = direction
-                if self.state == "audio":
-                    self.move_audio_focus(direction)
-                else:
-                    self.move_setup_focus(direction)
+                navigate = self.move_audio_focus if self.state == "audio" else self.move_setup_focus
+                navigate(direction)
 
     def go_to_lobby(self):
         self.audio.play("click")
@@ -1651,7 +1720,9 @@ class Game:
                     self.go_to_lobby()
                 elif key == pg.K_RETURN or action == "pause" or START_BUTTON.collidepoint(click):
                     self.start()
-                elif key == pg.K_F1 or action == "rocket":
+                elif key == pg.K_TAB:
+                    self.switch_mode()
+                elif (key == pg.K_F1 or action == "rocket") and self.mode == "versus":
                     self.toggle_setup_debug()
                 elif key in MENU_KEYS:
                     self.move_setup_focus(MENU_KEYS[key])
@@ -1671,7 +1742,7 @@ class Game:
                     self.handle_audio_click(self.menu_click(e))
 
             elif self.state == "pause":
-                if key == pg.K_m:
+                if key == pg.K_m or action == "laser":
                     self.state = "players"
                     self.notice = ""
                 elif (
@@ -1753,9 +1824,10 @@ class Game:
         self.arena.use_ability(p)
 
     def update(self, dt):
-        scene = ("pause" if (self.state == "pause" or
-                             (self.state == "audio" and self.audio_return == "pause"))
-                 else "versus" if self.state == "play" else "menu")
+        scene = ("pause" if self.state == "pause" or
+                 (self.state == "audio" and self.audio_return == "pause")
+                 else ("rogue" if self.arena.is_rogue else "versus") if self.state == "play"
+                 else "menu")
         if scene != self.audio_scene:
             self.audio_scene = scene
             self.audio.set_scene(scene)
@@ -1770,7 +1842,9 @@ class Game:
             self.arena.update(dt, self.directions(), portal_holds=held)
             if self.arena.finished and not self.announced_result:
                 self.announced_result = True
-                self.audio.play("victory" if any(p.alive and p.human for p in self.arena.players) else "defeat")
+                win = ("CLEARED" in self.arena.result if self.arena.is_rogue
+                       else any(p.alive and p.human for p in self.arena.players))
+                self.audio.play("victory" if win else "defeat")
 
     def panel(
         self, rect, color=(24, 34, 54), border=(46, 63, 87)
@@ -1792,7 +1866,10 @@ class Game:
         elif self.state == "audio":
             self.draw_audio()
         else:
-            self.draw_arena()
+            if self.arena.is_rogue:
+                self.draw_rogue()
+            else:
+                self.draw_arena()
 
             if self.state == "pause" or self.arena.finished:
                 shade = pg.Surface(
@@ -1804,24 +1881,28 @@ class Game:
                 self.text(
                     "PAUSED" if self.state == "pause"
                     else self.arena.result,
-                    500, 308, 52, center=True
+                    CX, 308, 52, center=True
                 )
                 self.text(
                     "Start / Enter: resume"
                     if self.state == "pause"
                     else "A / Enter: play again",
-                    500, 370, 28, center=True
+                    CX, 370, 28, center=True
                 )
                 self.text(
-                    "M: title screen"
+                    "B / M: title screen"
                     if self.state == "pause"
                     else "Start / M: title screen",
-                    500, 410, 24, center=True
+                    CX, 410, 24, center=True
                 )
                 self.text(
-                    self.notice, 500, 460, 24,
+                    self.notice, CX, 475, 24,
                     (255, 199, 82), True
                 )
+
+                if self.arena.is_rogue:
+                    self.text(f"DECK {self.arena.depth}/{MAX_LEVEL}  /  {self.arena.kills} cleared",
+                              CX, 260, 24, COLORS[0], True)
 
         if self.state in DISPLAY_MENU_STATES:
             self.draw_fullscreen_button()
@@ -1850,9 +1931,9 @@ class Game:
         self.text("F11", *keycap.center, 20, accent, True)
 
     def draw_audio(self):
-        self.text("03   /   PREFERENCES", 500, 101, 20, COLORS[0], True)
-        self.text("AUDIO SETTINGS", 500, 150, 78, (228, 245, 255), True)
-        self.text("Undertow Circuit  /  Original synth soundtrack", 500, 199, 24, (169, 188, 208), True)
+        self.text("03   /   PREFERENCES", CX, 106, 20, COLORS[0], True)
+        self.text("AUDIO SETTINGS", CX, 155, 78, (228, 245, 255), True)
+        self.text("Undertow Circuit  /  Original synth soundtrack", CX, 198, 24, (169, 188, 208), True)
         for row, (field, label) in enumerate(AUDIO_FIELDS):
             rect = self.audio_rect(row)
             active = self.audio_focus == row
@@ -1881,18 +1962,18 @@ class Game:
         self.draw_hints(635, ("D-pad", "Arrows", "Navigate / adjust"), ("A", "Enter", "Change"))
         if not self.audio.ready:
             self.text("No audio device available. You can still change your preferences.",
-                      500, 685, 24, COLORS[2], True)
+                      CX, 677, 24, COLORS[2], True)
         if self.notice:
-            self.text(self.notice, 500, 715, 20, COLORS[2], True)
+            self.text(self.notice, CX, 704, 20, COLORS[2], True)
 
     def draw_menu(self):
-        self.text("BLAST ARENA", 502, 118, 78, (3, 8, 15), True)
-        self.text("BLAST ARENA", 500, 115, 78, (228, 245, 255), True)
-        pg.draw.rect(self.canvas, COLORS[0], (336, 155, 328, 3), border_radius=2)
-        self.text("JOIN THE GAME", 500, 183, 36, center=True)
+        self.text("BLAST ARENA", CX + 2, 118, 78, (3, 8, 15), True)
+        self.text("BLAST ARENA", CX, 115, 78, (228, 245, 255), True)
+        pg.draw.rect(self.canvas, COLORS[0], (CX - 164, 155, 328, 3), border_radius=2)
+        self.text("JOIN THE GAME", CX, 183, 36, center=True)
         self.draw_hints(225, ("A", "Space", "Join as the next player"))
         for i, device in enumerate(self.claims):
-            rect = pg.Rect(42 + i * 232, 270, 220, 146)
+            rect = pg.Rect(CX - 458 + i * 232, 270, 220, 146)
             self.panel(rect, (24, 34, 54), COLORS[i])
             self.text(f"PLAYER {i + 1}", rect.centerx, 300, 28, COLORS[i], True)
             icon = art.pilot(COLORS[i], (0, 1), 0, 3)
@@ -1904,11 +1985,11 @@ class Game:
             self.text(label, *box.center, 24, center=True)
         self.draw_menu_button(SETUP_BUTTON, "MATCH SETUP")
         self.draw_hints(610, ("Backspace", "Clear seats"), ("Esc", "Quit"))
-        self.text("Unclaimed seats are filled by NPCs.", 500, 645, 24, (143, 161, 187), True)
-        self.text("F1: debug mode " + ("ON" if self.debug else "OFF"), 500, 670, 20, (143, 161, 187), True)
-        self.text(self.notice, 500, 704, 24, COLORS[2], True)
+        self.text("Versus fills empty seats with bots. Depth Run is solo or co-op.", CX, 645, 24, (143, 161, 187), True)
+        self.text("F1: debug mode " + ("ON" if self.debug else "OFF"), CX, 670, 20, (143, 161, 187), True)
+        self.text(self.notice, CX, 704, 24, COLORS[2], True)
 
-    def draw_hints(self, y, *groups, center=500):
+    def draw_hints(self, y, *groups, center=CX):
         """Draw centered groups of controller badges, keycaps and explanatory labels."""
         gap, between = 7, 24
         rendered = []
@@ -1916,7 +1997,7 @@ class Game:
             caption = self.fonts[24].render(label, True, (219, 230, 246))
             keys = []
             for badge in badges:
-                color = {"A": (123, 236, 155), "B": (255, 131, 146), "X": (130, 179, 255), "Menu": COLORS[0],
+                color = {"A": (123, 236, 155), "B": (255, 131, 146), "X": (130, 179, 255), "Y": (255, 215, 104), "Menu": COLORS[0],
                          "D-pad": COLORS[0]}.get(badge)
                 glyph = "+" if badge == "D-pad" else badge
                 ink = color or (219, 230, 246)
@@ -1946,10 +2027,11 @@ class Game:
         self.draw_hints(rect.centery, ("Menu", "Enter", label), center=rect.centerx)
 
     def draw_setup(self):
-        self.text("02   /   MATCH RULES", 500, 78, 20, COLORS[0], True)
-        self.text("MATCH SETUP", 502, 128, 78, (3, 8, 15), True)
-        self.text("MATCH SETUP", 500, 125, 78, (228, 245, 255), True)
-        self.text("Choose the rules before the round starts", 500, 174, 28, center=True)
+        self.text("02   /   MATCH RULES", CX, 84, 20, COLORS[0], True)
+        heading = "DEPTH RUN" if self.mode == "rogue" else "MATCH SETUP"
+        self.text(heading, CX + 2, 136, 78, (3, 8, 15), True)
+        self.text(heading, CX, 133, 78, (228, 245, 255), True)
+        self.text("Choose your rules. Tab switches game mode.", CX, 180, 28, center=True)
 
         for row, (field, title, choices, detail) in enumerate(self.setup_rows()):
             rect = self.setup_row_rect(row)
@@ -1957,33 +2039,41 @@ class Game:
             self.panel(rect, (30, 56, 76) if active else (24, 34, 54),
                        COLORS[0] if active else (46, 63, 87))
             self.text(title, rect.x + 22, rect.y + 13, 28, COLORS[0] if active else (219, 230, 246))
-            self.text(detail, rect.x + 22, rect.y + 44, 20, (169, 188, 208))
+            self.text(detail, rect.x + 22, rect.y + 39, 20, (169, 188, 208))
             value = dict(choices)[getattr(self, field)]
-            self.text(value, rect.right - (91 if self.debug else 116), rect.y + 26, 28, center=True)
-            self.text("<", rect.right - (158 if self.debug else 195), rect.y + 26, 24, COLORS[0], True)
-            self.text(">", rect.right - (24 if self.debug else 35), rect.y + 26, 24, COLORS[0], True)
+            self.text(value, rect.right - (98 if self.weight_editor_open else 116), rect.y + 26, 28, center=True)
+            self.text("<", rect.right - (170 if self.weight_editor_open else 195), rect.y + 26, 24, COLORS[0], True)
+            self.text(">", rect.right - (24 if self.weight_editor_open else 35), rect.y + 26, 24, COLORS[0], True)
 
-        if self.debug:
+        if self.weight_editor_open:
             self.draw_weight_editor()
+        if self.mode == "rogue":
+            self.text("Clear the room, then head down to the hatch.", CX, 464, 24,
+                      (169, 188, 208), True)
+            self.text("Enemy drops upgrade your pilot. Three hearts, one run.", CX, 490, 24,
+                      (169, 188, 208), True)
 
         self.panel(BACK_BUTTON)
         self.draw_hints(BACK_BUTTON.centery, ("B", "Back"), center=BACK_BUTTON.centerx)
         self.draw_menu_button(START_BUTTON, "START GAME")
-        self.draw_hints(667, ("D-pad", "Arrows", "Navigate"), ("A", "Space", "Change"))
-        self.draw_hints(704, ("B", "Esc", "Back to lobby"), ("X", "F1", "Debug " + ("on" if self.debug else "off")))
-        self.text(self.notice, 500, 735, 24, COLORS[2], True)
+        self.draw_hints(660, ("D-pad", "Arrows", "Navigate"), ("A", "Space", "Change"))
+        shortcuts = [("B", "Esc", "Lobby"), ("Y", "F2", "Audio")]
+        if self.mode == "versus":
+            shortcuts.append(("X", "F1", "Weights " + ("on" if self.debug else "off")))
+        self.draw_hints(692, *shortcuts)
+        self.text(self.notice, CX + 415, 610, 20, COLORS[2], True)
 
     def draw_weight_editor(self):
         self.panel(DEBUG_WEIGHT_PANEL, (24, 34, 54), COLORS[2])
-        self.text("CRATE WEIGHTS", 573, 218, 24, COLORS[2])
-        self.text("% of drops", 785, 226, 20, (169, 188, 208), True)
-        self.text("Weight", 886, 226, 20, (169, 188, 208), True)
+        self.text("CRATE WEIGHTS", 730, 235, 24, COLORS[2])
+        self.text("% of drops", 942, 243, 20, (169, 188, 208), True)
+        self.text("Weight", 1043, 243, 20, (169, 188, 208), True)
         rules = self.match_drop_rules().for_match(special_drop_codes(self.weapons, self.slow_bombs))
         allowed = BASE_PICKUPS + special_drop_codes(self.weapons, self.slow_bombs)
         total = sum(weight for _, weight in rules.weights)
         pct = rules.chance_percent
         odds = f"{pct:g}% drop chance" if total and pct else "No eligible drops" if pct else "0% drop chance"
-        self.text(f"{odds}  /  Session only", 573, 243, 20, (169, 188, 208))
+        self.text(f"{odds}  /  Session only", 730, 260, 20, (169, 188, 208))
         first = len(self.setup_rows())
         for index, (item, label) in enumerate(PICKUP_LABELS.items()):
             rect = self.debug_weight_rect(index)
@@ -2008,34 +2098,91 @@ class Game:
 
     def draw_arena(self):
         a = self.arena
-        self.text("BLAST ARENA", 28, 24, 36)
+        self.text("BLAST ARENA", OX, 20, 36)
         self.text(
             (f"{MAPS[a.map_type][0].upper()}   /   STAND ON A PAD OR HOLD E / RB"
              if a.portals else "LAST PLAYER STANDING"),
-            30, 64, 20, (143, 161, 187)
+            OX, 58, 20, (143, 161, 187)
         )
         self.text(
             f"{int(a.time) // 60:02d}:{int(a.time) % 60:02d}",
-            697, 43, 36, COLORS[2], True
+            OX + 660, 41, 36, COLORS[2], True
         )
 
-        pg.draw.rect(self.canvas, (48, 72, 93), (OX - 3, OY - 3, COLS * TILE + 6, ROWS * TILE + 6), 2, border_radius=5)
-        for y in range(ROWS):
-            for x in range(COLS):
+        self.draw_terrain(a.cols, a.rows, OX, OY, a.walls, a.crates)
+        self.draw_board(a, OX, OY)
+
+        self.text(
+            "THE LINEUP", 891, 88, 24, (143, 161, 187)
+        )
+
+        for p in a.players:
+            top = 119 + p.number * 105
+            self.panel((884, top, 232, 93))
+
+            kind = "HUMAN" if p.human else "BOT"
+            self.text(
+                f"P{p.number + 1}  {kind}",
+                900, top + 12, 28, COLORS[p.number]
+            )
+            self.text(str(p.score), 1090, top + 25, 20, COLORS[p.number], True)
+            ability_x = 900
+            if p.alive and p.ability == "slow bomb":
+                icon = art.pickup_icon("T", 20)
+                self.canvas.blit(icon, icon.get_rect(center=(909, top + 55)))
+                ability_x += 24
+            self.text(
+                "OUT" if not p.alive
+                else (f"Bombs {p.capacity}  Fire {p.power}" if p.ability == "bomb"
+                      else f"{p.ability.title()}  {p.charges}/2"),
+                ability_x, top + 46, 24
+            )
+
+            if p.alive:
+                status = (f"Slowed {p.slow_timer:.1f}s" if p.slow_timer > 0 else f"Speed {p.speed + 1}")
+                blocked = p.human and p.portal_blocked
+                self.text(
+                    "Portal exit blocked" if blocked else status,
+                    900, top + 72, 20, COLORS[2] if blocked else (143, 161, 187)
+                )
+                if p.can_push:
+                    icon = art.pickup_icon("P", 21)
+                    self.canvas.blit(icon, icon.get_rect(center=(1092, top + 78)))
+
+        self.draw_crate_drops()
+        self.text(
+            ("DEBUG: 1 bomb  2 laser  3 rocket  4 slow  |  X cycles" if self.debug
+             else "Space / A: ability     P / Start: pause     F11: fullscreen     F1: debug"),
+            OX, 699, 20, (143, 161, 187)
+        )
+
+    def draw_terrain(self, cols, rows, ox, oy, walls, crates, border=(48, 72, 93)):
+        pg.draw.rect(self.canvas, border, (ox-3, oy-3, cols*TILE+6, rows*TILE+6), 2, border_radius=5)
+        top, bottom = self.canvas.get_clip().top, self.canvas.get_clip().bottom
+        for y in range(rows):
+            left_y = oy + y * TILE
+            if left_y + TILE <= top or left_y >= bottom:
+                continue
+            for x in range(cols):
                 cell = (x, y)
-                left, top = OX + x * TILE, OY + y * TILE
-                kind = "wall" if cell in a.walls else "crate" if cell in a.crates else "floor"
-                self.canvas.blit(art.tile(TILE, kind, (x + y) % 2), (left, top))
+                kind = "wall" if cell in walls else "crate" if cell in crates else "floor"
+                self.canvas.blit(art.tile(TILE, kind, (x + y) % 2), (ox + x*TILE, left_y))
+
+    def draw_board(self, a, ox, oy):
+        for y in range(a.rows):
+            for x in range(a.cols):
+                cell = (x, y)
+                left, top = ox + x * TILE, oy + y * TILE
                 if cell in a.portals:
                     phase = (pg.time.get_ticks() // 80) % 12
                     self.canvas.blit(art.portal_pad(TILE, a.portal_marks[cell], phase), (left, top))
-                if kind == "floor" and cell in a.items and cell not in a.fire:
+                if cell in a.items and cell not in a.fire:
                     center = (left + TILE // 2, top + TILE // 2)
                     icon = art.pickup_icon(a.items[cell], TILE - 4)
                     self.canvas.blit(icon, icon.get_rect(center=center))
 
         for b in a.bombs:
-            center = (OX + b.pos[0] * TILE + TILE // 2, OY + b.pos[1] * TILE + TILE // 2)
+            center = (ox + b.pos[0] * TILE + TILE // 2, oy + b.pos[1] * TILE + TILE // 2)
             if b.slide_direction:
                 dx, dy = b.slide_direction
                 trail = art.PICKUP_COLORS["P"]
@@ -2046,17 +2193,17 @@ class Game:
             art.bomb(self.canvas, center, COLORS[b.owner], b.fuse, b.slow, slow_age=b.age)
 
         for (x, y), t in a.slow_blast.items():
-            center = (OX + x * TILE + TILE // 2, OY + y * TILE + TILE // 2)
+            center = (ox + x * TILE + TILE // 2, oy + y * TILE + TILE // 2)
             pg.draw.circle(self.canvas, (102, 217, 255), center, 12, 2)
 
-        art.draw_blasts(self.canvas, a.blast_visuals, (OX, OY), TILE)
+        art.draw_blasts(self.canvas, a.blast_visuals, (ox, oy), TILE)
         for (x, y), remaining in a.portal_flashes.items():
-            center = (OX + x * TILE + TILE // 2, OY + y * TILE + TILE // 2)
+            center = (ox + x * TILE + TILE // 2, oy + y * TILE + TILE // 2)
             art.portal_flash(self.canvas, center, a.portal_marks[x, y], remaining / PORTAL_FLASH)
 
         for start, end, _ in a.beams:
-            origin = OX + start[0] * TILE + TILE // 2, OY + start[1] * TILE + TILE // 2
-            target = OX + end[0] * TILE + TILE // 2, OY + end[1] * TILE + TILE // 2
+            origin = ox + start[0] * TILE + TILE // 2, oy + start[1] * TILE + TILE // 2
+            target = ox + end[0] * TILE + TILE // 2, oy + end[1] * TILE + TILE // 2
             pg.draw.line(self.canvas, (255, 76, 147), origin, target, 7)
             pg.draw.line(self.canvas, (255, 224, 240), origin, target, 2)
 
@@ -2064,8 +2211,8 @@ class Game:
             x, y = rocket.pos
             dx, dy = rocket.direction
             progress = 1 - rocket.step_timer / ROCKET_STEP
-            cx = round(OX + (x + dx * progress) * TILE + TILE // 2)
-            cy = round(OY + (y + dy * progress) * TILE + TILE // 2)
+            cx = round(ox + (x + dx * progress) * TILE + TILE // 2)
+            cy = round(oy + (y + dy * progress) * TILE + TILE // 2)
             pg.draw.line(
                 self.canvas, (255, 123, 61),
                 (cx - 15 * dx, cy - 15 * dy), (cx, cy), 5
@@ -2073,11 +2220,11 @@ class Game:
             pg.draw.circle(self.canvas, (255, 226, 168), (cx, cy), 6)
 
         for p in a.players:
-            if not p.alive:
+            if not p.alive or (a.is_rogue and p.invulnerable > 0 and pg.time.get_ticks() // 90 % 2):
                 continue
 
-            cx = round(OX + p.x * TILE + TILE // 2)
-            cy = round(OY + p.y * TILE + TILE // 2)
+            cx = round(ox + p.x * TILE + TILE // 2)
+            cy = round(oy + p.y * TILE + TILE // 2)
 
             if p.slow_timer > 0:
                 pg.draw.circle(self.canvas, (102, 217, 255), (cx, cy), 20, 3)
@@ -2114,65 +2261,93 @@ class Game:
                     self.canvas, COLORS[p.number], (cx + 20 * dx, cy + 20 * dy), 3
                 )
 
-        self.text(
-            "THE LINEUP", 779, 108, 24, (143, 161, 187)
-        )
+    def draw_rogue(self):
+        a = self.arena
+        ox = ROGUE_OX
+        accent = rogue_art.ACCENTS[a.depth - 1]
+        ticks = pg.time.get_ticks()
+        pulse = (1 + math.sin(ticks / 160)) / 2
+
+        def center(cell, oy):
+            return (round(ox + (cell[0] + .5)*TILE), round(oy + (cell[1] + .5)*TILE))
+
+        self.text("DEPTH RUN", ox, 16, 36, (228, 245, 255))
+        self.text(f"DECK  {a.depth} / {MAX_LEVEL}", ox + 196, 24, 24, accent)
+        if a.transition:
+            objective = "DESCENDING"
+        elif not a.hatch_open:
+            objective = f"CLEAR THIS DECK  /  {len(a.enemies)} REMAIN"
+        else:
+            objective = "EXIT OPEN  /  HEAD SOUTH" if a.depth == MAX_LEVEL else "HATCH OPEN  /  HEAD SOUTH"
+        self.text(objective, ox, 52, 20, (169, 188, 208))
 
         for p in a.players:
-            top = 154 + p.number * 111
-            self.panel((772, top, 204, 96))
+            if not p.human:
+                continue
+            x = ox + 383 + 197 * p.number
+            self.panel((x, 14, 182, 58), border=COLORS[p.number] if p.alive else (63, 71, 83))
+            self.text(f"P{p.number + 1}", x + 12, 22, 24, COLORS[p.number])
+            for i in range(3):
+                color = (245, 116, 144) if i < p.hp else (72, 62, 83)
+                pg.draw.rect(self.canvas, color, (x+48+i*14, 26, 9, 8), border_radius=4)
+            self.text(f"FIRE {p.power}   BOMBS {p.capacity}   SPD {p.speed+1}" if p.alive else "OUT",
+                      x + 12, 49, 20, (169, 188, 208))
+            if p.alive and p.ability != "bomb":
+                item = next(k for k, v in WEAPON_ABILITIES.items() if v == p.ability)
+                icon = art.pickup_icon(item, 23)
+                self.canvas.blit(icon, icon.get_rect(center=(x + 146, 29)))
+                self.text(p.charges, x + 166, 29, 20, center=True)
 
-            kind = "HUMAN" if p.human else "BOT"
-            self.text(
-                f"P{p.number + 1}  {kind}",
-                788, top + 12, 28, COLORS[p.number]
-            )
-            self.text(str(p.score), 944, top + 25, 20, COLORS[p.number], True)
-            ability_x = 788
-            if p.alive and p.ability == "slow bomb":
-                icon = art.pickup_icon("T", 20)
-                self.canvas.blit(icon, icon.get_rect(center=(797, top + 55)))
-                ability_x += 24
-            self.text(
-                "OUT" if not p.alive
-                else (f"Bombs {p.capacity}  Fire {p.power}" if p.ability == "bomb"
-                      else f"{p.ability.title()}  {p.charges}/2"),
-                ability_x, top + 46, 24
-            )
-
-            if p.alive:
-                status = (f"Slowed {p.slow_timer:.1f}s" if p.slow_timer > 0 else f"Speed {p.speed + 1}")
-                blocked = p.human and p.portal_blocked
-                self.text(
-                    "Portal exit blocked" if blocked else status,
-                    788, top + 72, 20, COLORS[2] if blocked else (143, 161, 187)
-                )
-                if p.can_push:
-                    icon = art.pickup_icon("P", 21)
-                    self.canvas.blit(icon, icon.get_rect(center=(951, top + 78)))
-
-        self.draw_crate_drops()
-        self.text(
-            ("DEBUG: 1 bomb  2 laser  3 rocket  4 slow  |  X cycles" if self.debug
-             else "Space / A: ability     P / Start: pause     F11: fullscreen     F1: debug"),
-            30, 736, 20, (143, 161, 187)
-        )
+        clip = pg.Rect(ox - 4, OY - 4, a.cols * TILE + 8, a.rows * TILE + 8)
+        self.canvas.set_clip(clip)
+        slide = 0
+        if a.departing:
+            t = a.transition / SLIDE_TIME
+            slide = round(a.rows * TILE * t * t * (3 - 2*t))
+            old_y = OY + slide - a.rows * TILE
+            walls, crates, hatch = a.departing
+            self.draw_terrain(a.cols, a.rows, ox, old_y, walls, crates,
+                              rogue_art.ACCENTS[a.depth - 2])
+            rogue_art.hatch_icon(self.canvas, center(hatch, old_y), True, False, pulse)
+        oy = OY + slide
+        self.draw_terrain(a.cols, a.rows, ox, oy, a.walls, a.crates, accent)
+        rogue_art.hatch_icon(self.canvas, center(a.hatch, oy), a.hatch_open, a.depth == MAX_LEVEL, pulse)
+        for enemy in a.enemies:
+            for x, y in enemy.warning:
+                rogue_art.warning_tile(self.canvas, ox+x*TILE, oy+y*TILE, TILE, pulse)
+        for cells, _ in a.enemy_pulses:
+            for x, y in cells:
+                rogue_art.warning_tile(self.canvas, ox+x*TILE, oy+y*TILE, TILE, pulse, impact=True)
+        self.draw_board(a, ox, oy)
+        for enemy in a.enemies:
+            frame = (ticks // 120) % 4
+            rogue_art.draw_enemy(self.canvas, enemy, center((enemy.x, enemy.y), oy), frame)
+        if a.intro > 0 and not a.transition:
+            tag = pg.Rect(CX-132, oy+48, 264, 46)
+            self.panel(tag, border=accent)
+            self.text(f"DECK 0{a.depth}  /  KEEP MOVING", *tag.center, 24, accent, True)
+        self.canvas.set_clip(None)
+        self.text("SPACE / A  Use ability       P / MENU  Pause       F11  Fullscreen", ox, 698, 20, (169, 188, 208))
+        for index, name in enumerate(("crawler", "skimmer", "warden")):
+            x = 915 + index * 107
+            pg.draw.circle(self.canvas, rogue_art.ENEMY_COLORS[name], (x-10, 705), 4)
+            self.text(name.title(), x, 698, 20, (169, 188, 208))
 
     def draw_crate_drops(self):
-        self.panel((772, 594, 204, 148))
-        self.text("CRATE DROPS", 786, 603, 24, COLORS[0])
+        self.panel((884, 538, 232, 150))
+        self.text("CRATE DROPS", 898, 546, 24, COLORS[0])
         rules = self.arena.drop_rules
         if not rules.chance_percent or not rules.weights:
-            self.text("No drops this match", 786, 631, 20, (143, 161, 187))
+            self.text("No drops this match", 898, 574, 20, (143, 161, 187))
             return
         enabled = {kind for kind, _ in rules.weights}
         visible_entries = [(kind, label) for kind, label in PICKUP_LABELS.items() if kind in enabled]
         for row, (kind, label) in enumerate(visible_entries):
-            cy = 627 + row * 17
+            cy = 574 + row * 16
             icon = art.pickup_icon(kind, 18)
-            self.canvas.blit(icon, icon.get_rect(center=(795, cy)))
+            self.canvas.blit(icon, icon.get_rect(center=(907, cy)))
             txt = self.fonts[20].render(label, True, (219, 230, 246))
-            self.canvas.blit(txt, txt.get_rect(midleft=(812, cy)))
+            self.canvas.blit(txt, txt.get_rect(midleft=(924, cy)))
 
     def run(self):
         clock = pg.time.Clock()

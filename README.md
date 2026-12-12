@@ -1,23 +1,33 @@
 # Blast Arena
 
-A local multiplayer Bomberman-style game for up to four players.
+A widescreen Bomberman-style game for up to four local players. Play Versus or descend together in Depth Run.
 
 ```sh
 python -m pip install -r requirements.txt
 python blast_arena.py
 ```
 
-- **Lobby:** Press **A** on each controller or **Space** on the keyboard to claim a seat. Unclaimed seats are NPCs. Press the Xbox **Menu** (☰) button or **Enter** to continue.
-- **Match setup:** Use the D-pad, left stick or arrow keys to navigate, and **A**, **Space** or left/right to change a setting. Choose Normal, Random Maze, Portal Works or Maze + Portals, and toggle laser/rocket drops and slow-bomb drops independently. Regular bombs and bomb/speed upgrades stay enabled. Press **Menu** or **Enter** to start, or **B** or **Esc** to return to the lobby.
+- **Lobby:** Press **A** on each controller or **Space** on the keyboard to claim a seat. Versus fills unclaimed seats with NPCs; Depth Run only uses joined players. Press the Xbox **Menu** (☰) button or **Enter** to continue.
+- **Match setup:** Use the D-pad, left stick or arrow keys to navigate, and **A**, **Space** or left/right to change a setting. Set **Game mode** to **Versus** or **Depth Run** (or press **Tab** to switch). In Versus, choose Normal, Random Maze, Portal Works or Maze + Portals, and toggle laser/rocket drops and slow-bomb drops independently. Regular bombs and bomb/speed upgrades stay enabled. Press **Menu** or **Enter** to start, or **B** or **Esc** to return to the lobby.
 - **In game:** Move with the left stick, D-pad, WASD or arrow keys. Press **A** or **Space** to use your current ability. Press **Menu** or **P** to pause.
-- **Display:** Click **Fullscreen** in the lobby, Match Setup or pause menu. Press **F11** or the Xbox **View** button to toggle it at any time without restarting the round. Switching back restores your previous window size.
+- **Display (16:9):** Click **Fullscreen** in the lobby, Match Setup or pause menu. Press **F11** or the Xbox **View** button to toggle it at any time without restarting the round. Switching back restores your previous window size.
 - **Audio:** Click **Audio settings** in the lobby, Match Setup or pause menu, or press **F2** / Xbox **Y** there. Switch the soundtrack on or off and change music and sound effects independently. Preferences are saved on this computer. The original loop, *Undertow Circuit*, plays continuously and quiets down while paused.
 
-In Match Setup, press **F1** or controller **X** to show the debug crate-weight editor. Use up/down to select a row and left/right (or the on-screen minus/plus buttons) to change its weight. The percentages are shares of item drops, not chances per crate. These overrides apply to rounds started with debug mode on, and **Reset weights** restores the JSON defaults. Nothing is written to the file.
+In Versus Match Setup, press **F1** or controller **X** to show the debug crate-weight editor. Use up/down to select a row and left/right (or the on-screen minus/plus buttons) to change its weight. The percentages are shares of item drops, not chances per crate. These overrides apply to rounds started with debug mode on, and **Reset weights** restores the JSON defaults. Nothing is written to the file.
 
 Run the automated tests with `python -m unittest discover -s tests`.
 
 Slow bombs use a snowflake icon on the board, in drops, and in the HUD. Planted traps fade after five seconds but stay armed until triggered.
+
+## Depth Run (roguelike)
+
+In Match Setup, choose **Game mode → Depth Run**. Join with up to four local players, or just start to play solo on the keyboard. You spawn near the center with three hearts. Clear all enemies, then head to the lit hatch at the bottom to scroll down to the next randomized deck. Get through **five decks** to clear the run. Upgrades carry forward, and surviving players recover one heart per deck. A wiped team starts over. Your own bombs still hurt you, but your teammates' don't.
+
+- **Crawler** chases you straight through planted bombs. Cut a corner and lure it into your blast.
+- **Skimmer** marks a straight lane before it fires. Step sideways when you see the warning.
+- **Warden** has **four health** and a telegraphed shockwave that deals two hearts. It first appears on deck three.
+
+Enemies drop upgrade badges. Blast range, bomb capacity and speed levels cap at **5**. Each firepower pickup adds **one tile per direction**, never multiplies blast range; walls still stop blasts and crates stop an arm on impact. The cap applies to Versus too. Separate bombs can still chain. Skimmers and Wardens can also drop special weapons if enabled.
 
 ## Portal Works
 

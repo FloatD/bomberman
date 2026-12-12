@@ -72,9 +72,9 @@ class FullscreenTests(unittest.TestCase):
 
     def test_wide_viewport_mouse_hit_test_matches_rendering(self):
         g = self.game
-        g.screen = pg.Surface((1920, 1080))
+        g.screen = pg.Surface((1920, 1000))
         rect = g.viewport()
-        self.assertEqual(rect.height, 1080)
+        self.assertEqual(rect.height, 1000)
         self.assertGreater(rect.left, 0)
         border_click = pg.event.Event(pg.MOUSEBUTTONDOWN, button=1, pos=(10, 10))
         self.assertEqual(g.menu_click(border_click), (-1, -1))
