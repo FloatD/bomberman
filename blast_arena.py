@@ -10,7 +10,7 @@ import arena_art as art
 import rogue_art
 from arena_audio import Audio
 from arena_settings import AudioOptions
-from rogue_run import MAX_LEVEL, ROGUE_COLS, ROGUE_ROWS, SLIDE_TIME, RogueRun
+from rogue_run import MAX_LEVEL, ROGUE_COLS, RogueRun, aim_cardinal
 from crate_drop_rules import BASE_PICKUPS, DropConfigError, DropRules, load_drop_rules
 
 COLS, ROWS, TILE = 17, 15, 40
@@ -130,6 +130,7 @@ class Player:
     can_push: bool = False
     hp: int = 3
     invulnerable: float = 0.0
+    moving: bool = False
 
     @property
     def pos(self):
@@ -713,7 +714,7 @@ class Arena:
             rocket.step_timer -= dt
             while rocket.step_timer <= 0:
                 cell = rocket.pos[0] + dx, rocket.pos[1] + dy
-                if cell in self.walls or cell in self.crates:
+                if not self.in_bounds(cell) or cell in self.walls or cell in self.crates:
                     self.explode(rocket.pos, STARTER_POWER, owner=rocket.owner, planted=False)
                     break
                 rocket.pos = cell
@@ -1249,7 +1250,7 @@ class Controllers:
             if slot and slot["id"] == instance:
                 self.slots[i] = None
 
-    def direction(self, slot):
+    def axes(self, slot):
         s = self.slots[slot]
         if not s:
             return 0, 0
@@ -1274,9 +1275,18 @@ class Controllers:
             hx, hy = j.get_hat(0) if j.get_numhats() else (0, 0)
             hy = -hy
 
-        if hx or hy:
-            x, y = hx, hy
+        return (hx, hy) if hx or hy else (x, y)
 
+    def motion(self, slot):
+        x, y = self.axes(slot)
+        magnitude = math.hypot(x, y)
+        if magnitude <= .23:
+            return 0, 0
+        scale = (min(1.0, magnitude) - .23) / (.77 * magnitude)
+        return x * scale, y * scale
+
+    def direction(self, slot):
+        x, y = self.axes(slot)
         if max(abs(x), abs(y)) < 0.35:
             return 0, 0
 
@@ -1463,7 +1473,7 @@ class Game:
     def setup_rows(self):
         mode = ("mode", "Game mode", (("versus", "Versus"), ("rogue", "Depth Run")),
                 "Outlast the other players." if self.mode == "versus"
-                else "Solo or co-op. Clear five randomized decks.")
+                else "Solo or co-op. Climb an endless scrolling arena.")
         drops = [
             ("weapons", "Weapons", ((True, "On"), (False, "Off")),
              "Enables laser and rocket pickups."),
@@ -1788,8 +1798,9 @@ class Game:
                     self.shoot(self.claims.index(slot))
 
     def directions(self):
+        input_direction = self.pads.motion if self.arena.is_rogue else self.pads.direction
         directions = {
-            i: self.pads.direction(device)
+            i: input_direction(device)
             for i, device in enumerate(self.claims) if isinstance(device, int)
         }
 
@@ -1804,7 +1815,8 @@ class Game:
         )
 
         if "keyboard" in self.claims and (x or y):
-            directions[self.claims.index("keyboard")] = (x, 0) if x else (0, y)
+            directions[self.claims.index("keyboard")] = ((x, y) if self.arena.is_rogue
+                                                        else (x, 0) if x else (0, y))
 
         return directions
 
@@ -1820,14 +1832,17 @@ class Game:
         p = self.arena.players[player]
         direction = self.directions().get(player, (0, 0))
         if direction != (0, 0):
-            p.facing = direction
+            p.facing = aim_cardinal(direction)
         self.arena.use_ability(p)
 
     def update(self, dt):
-        scene = ("pause" if self.state == "pause" or
-                 (self.state == "audio" and self.audio_return == "pause")
-                 else ("rogue" if self.arena.is_rogue else "versus") if self.state == "play"
-                 else "menu")
+        paused = self.state == "pause" or (self.state == "audio" and self.audio_return == "pause")
+        if paused:
+            scene = "rogue_pause" if self.arena.is_rogue else "pause"
+        elif self.state == "play":
+            scene = "rogue" if self.arena.is_rogue else "versus"
+        else:
+            scene = "menu"
         if scene != self.audio_scene:
             self.audio_scene = scene
             self.audio.set_scene(scene)
@@ -1842,8 +1857,7 @@ class Game:
             self.arena.update(dt, self.directions(), portal_holds=held)
             if self.arena.finished and not self.announced_result:
                 self.announced_result = True
-                win = ("CLEARED" in self.arena.result if self.arena.is_rogue
-                       else any(p.alive and p.human for p in self.arena.players))
+                win = not self.arena.is_rogue and any(p.alive and p.human for p in self.arena.players)
                 self.audio.play("victory" if win else "defeat")
 
     def panel(
@@ -1901,7 +1915,7 @@ class Game:
                 )
 
                 if self.arena.is_rogue:
-                    self.text(f"DECK {self.arena.depth}/{MAX_LEVEL}  /  {self.arena.kills} cleared",
+                    self.text(f"HEIGHT {int(self.arena.height)} m  /  {self.arena.kills} enemies cleared",
                               CX, 260, 24, COLORS[0], True)
 
         if self.state in DISPLAY_MENU_STATES:
@@ -1933,7 +1947,7 @@ class Game:
     def draw_audio(self):
         self.text("03   /   PREFERENCES", CX, 106, 20, COLORS[0], True)
         self.text("AUDIO SETTINGS", CX, 155, 78, (228, 245, 255), True)
-        self.text("Undertow Circuit  /  Original synth soundtrack", CX, 198, 24, (169, 188, 208), True)
+        self.text(f"{self.audio.track_title}  /  Original synth soundtrack", CX, 198, 24, (169, 188, 208), True)
         for row, (field, label) in enumerate(AUDIO_FIELDS):
             rect = self.audio_rect(row)
             active = self.audio_focus == row
@@ -2048,9 +2062,9 @@ class Game:
         if self.weight_editor_open:
             self.draw_weight_editor()
         if self.mode == "rogue":
-            self.text("Clear the room, then head down to the hatch.", CX, 464, 24,
+            self.text("Blast through the crate gates. Keep climbing.", CX, 464, 24,
                       (169, 188, 208), True)
-            self.text("Enemy drops upgrade your pilot. Three hearts, one run.", CX, 490, 24,
+            self.text("Enemies arrive from above. The bottom edge is lethal.", CX, 490, 24,
                       (169, 188, 208), True)
 
         self.panel(BACK_BUTTON)
@@ -2156,10 +2170,12 @@ class Game:
             OX, 699, 20, (143, 161, 187)
         )
 
-    def draw_terrain(self, cols, rows, ox, oy, walls, crates, border=(48, 72, 93)):
-        pg.draw.rect(self.canvas, border, (ox-3, oy-3, cols*TILE+6, rows*TILE+6), 2, border_radius=5)
+    def draw_terrain(self, cols, rows, ox, oy, walls, crates, *, start_row=0, frame=True):
+        if frame:
+            pg.draw.rect(self.canvas, (48, 72, 93), (ox-3, oy-3, cols*TILE+6, rows*TILE+6),
+                         2, border_radius=5)
         top, bottom = self.canvas.get_clip().top, self.canvas.get_clip().bottom
-        for y in range(rows):
+        for y in range(start_row, start_row + rows):
             left_y = oy + y * TILE
             if left_y + TILE <= top or left_y >= bottom:
                 continue
@@ -2169,17 +2185,14 @@ class Game:
                 self.canvas.blit(art.tile(TILE, kind, (x + y) % 2), (ox + x*TILE, left_y))
 
     def draw_board(self, a, ox, oy):
-        for y in range(a.rows):
-            for x in range(a.cols):
-                cell = (x, y)
-                left, top = ox + x * TILE, oy + y * TILE
-                if cell in a.portals:
-                    phase = (pg.time.get_ticks() // 80) % 12
-                    self.canvas.blit(art.portal_pad(TILE, a.portal_marks[cell], phase), (left, top))
-                if cell in a.items and cell not in a.fire:
-                    center = (left + TILE // 2, top + TILE // 2)
-                    icon = art.pickup_icon(a.items[cell], TILE - 4)
-                    self.canvas.blit(icon, icon.get_rect(center=center))
+        phase = (pg.time.get_ticks() // 80) % 12
+        for (x, y), mark in a.portal_marks.items():
+            self.canvas.blit(art.portal_pad(TILE, mark, phase), (ox + x*TILE, oy + y*TILE))
+        for (x, y), item in a.items.items():
+            if (x, y) not in a.fire:
+                center = (ox + x*TILE + TILE//2, oy + y*TILE + TILE//2)
+                icon = art.pickup_icon(item, TILE - 4)
+                self.canvas.blit(icon, icon.get_rect(center=center))
 
         for b in a.bombs:
             center = (ox + b.pos[0] * TILE + TILE // 2, oy + b.pos[1] * TILE + TILE // 2)
@@ -2229,7 +2242,8 @@ class Game:
             if p.slow_timer > 0:
                 pg.draw.circle(self.canvas, (102, 217, 255), (cx, cy), 20, 3)
 
-            frame = (pg.time.get_ticks() // 130) % 2 if p.x % 1 or p.y % 1 else 0
+            moving = p.moving if a.is_rogue else (p.x % 1 or p.y % 1)
+            frame = (pg.time.get_ticks() // 130) % 2 if moving else 0
             sprite = art.pilot(COLORS[p.number], p.facing, frame, 2)
             self.canvas.blit(sprite, sprite.get_rect(center=(cx, cy)))
             if p.portal_charge and p.portal_charging[0] == p.pos:
@@ -2264,7 +2278,7 @@ class Game:
     def draw_rogue(self):
         a = self.arena
         ox = ROGUE_OX
-        accent = rogue_art.ACCENTS[a.depth - 1]
+        accent = rogue_art.ACCENTS[min(len(rogue_art.ACCENTS) - 1, a.threat - 1)]
         ticks = pg.time.get_ticks()
         pulse = (1 + math.sin(ticks / 160)) / 2
 
@@ -2272,14 +2286,11 @@ class Game:
             return (round(ox + (cell[0] + .5)*TILE), round(oy + (cell[1] + .5)*TILE))
 
         self.text("DEPTH RUN", ox, 16, 36, (228, 245, 255))
-        self.text(f"DECK  {a.depth} / {MAX_LEVEL}", ox + 196, 24, 24, accent)
-        if a.transition:
-            objective = "DESCENDING"
-        elif not a.hatch_open:
-            objective = f"CLEAR THIS DECK  /  {len(a.enemies)} REMAIN"
-        else:
-            objective = "EXIT OPEN  /  HEAD SOUTH" if a.depth == MAX_LEVEL else "HATCH OPEN  /  HEAD SOUTH"
-        self.text(objective, ox, 52, 20, (169, 188, 208))
+        self.text(f"{int(a.height):04d} m", ox + 196, 24, 28, accent)
+        near_edge = any(a.bottom - p.y < 2 for p in a.players if p.alive)
+        goal = "TRAILING EDGE! MOVE UP" if near_edge else "BLAST THE GATES. CLIMB."
+        self.text(f"THREAT {a.threat}    /    {goal}",
+                  ox, 52, 20, (255, 139, 128) if near_edge else (169, 188, 208))
 
         for p in a.players:
             if not p.human:
@@ -2298,20 +2309,19 @@ class Game:
                 self.canvas.blit(icon, icon.get_rect(center=(x + 146, 29)))
                 self.text(p.charges, x + 166, 29, 20, center=True)
 
-        clip = pg.Rect(ox - 4, OY - 4, a.cols * TILE + 8, a.rows * TILE + 8)
+        clip = pg.Rect(ox, OY, a.cols * TILE, a.rows * TILE)
         self.canvas.set_clip(clip)
-        slide = 0
-        if a.departing:
-            t = a.transition / SLIDE_TIME
-            slide = round(a.rows * TILE * t * t * (3 - 2*t))
-            old_y = OY + slide - a.rows * TILE
-            walls, crates, hatch = a.departing
-            self.draw_terrain(a.cols, a.rows, ox, old_y, walls, crates,
-                              rogue_art.ACCENTS[a.depth - 2])
-            rogue_art.hatch_icon(self.canvas, center(hatch, old_y), True, False, pulse)
-        oy = OY + slide
-        self.draw_terrain(a.cols, a.rows, ox, oy, a.walls, a.crates, accent)
-        rogue_art.hatch_icon(self.canvas, center(a.hatch, oy), a.hatch_open, a.depth == MAX_LEVEL, pulse)
+        oy = OY - round(a.camera_top * TILE)
+        start_row = math.floor(a.camera_top)
+        self.draw_terrain(a.cols, a.rows + 1, ox, oy, a.walls, a.crates,
+                          start_row=start_row, frame=False)
+        for y in a.gates:
+            cy = oy + y*TILE
+            if cy + TILE <= clip.top or cy >= clip.bottom:
+                continue
+            for x in range(1, a.cols - 1):
+                if (x, y) in a.crates:
+                    rogue_art.gate_mark(self.canvas, (ox + x*TILE, cy))
         for enemy in a.enemies:
             for x, y in enemy.warning:
                 rogue_art.warning_tile(self.canvas, ox+x*TILE, oy+y*TILE, TILE, pulse)
@@ -2320,16 +2330,26 @@ class Game:
                 rogue_art.warning_tile(self.canvas, ox+x*TILE, oy+y*TILE, TILE, pulse, impact=True)
         self.draw_board(a, ox, oy)
         for enemy in a.enemies:
+            position = center((enemy.x, enemy.y), oy)
+            if position[1] < clip.top + 6:
+                rogue_art.incoming(self.canvas, position[0], OY + 9, enemy.kind)
+                continue
             frame = (ticks // 120) % 4
-            rogue_art.draw_enemy(self.canvas, enemy, center((enemy.x, enemy.y), oy), frame)
-        if a.intro > 0 and not a.transition:
-            tag = pg.Rect(CX-132, oy+48, 264, 46)
-            self.panel(tag, border=accent)
-            self.text(f"DECK 0{a.depth}  /  KEEP MOVING", *tag.center, 24, accent, True)
+            rogue_art.draw_enemy(self.canvas, enemy, position, frame)
+        if a.age < 2.8 or a.boss_banner:
+            label = "BROODKEEPER APPROACHING" if a.boss_banner else "KEEP CLIMBING"
+            tag = pg.Rect(CX-140, OY+10, 280, 35)
+            color = rogue_art.ENEMY_COLORS["broodkeeper"] if a.boss_banner else accent
+            self.panel(tag, border=color)
+            self.text(label, *tag.center, 20, color, True)
+
+        self.canvas.blit(rogue_art.edge_hazard(clip.width), (clip.x, clip.bottom - 67))
         self.canvas.set_clip(None)
+        pg.draw.rect(self.canvas, accent, clip.inflate(4, 4), 2, border_radius=5)
+        pg.draw.line(self.canvas, (240, 105, 121), (clip.x, clip.bottom), (clip.right, clip.bottom), 2)
         self.text("SPACE / A  Use ability       P / MENU  Pause       F11  Fullscreen", ox, 698, 20, (169, 188, 208))
-        for index, name in enumerate(("crawler", "skimmer", "warden")):
-            x = 915 + index * 107
+        for index, name in enumerate(("crawler", "skimmer", "warden", "broodkeeper")):
+            x = 795 + index * 105
             pg.draw.circle(self.canvas, rogue_art.ENEMY_COLORS[name], (x-10, 705), 4)
             self.text(name.title(), x, 698, 20, (169, 188, 208))
 

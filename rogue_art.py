@@ -7,7 +7,8 @@ import pygame as pg
 from arena_art import INK, mix
 
 ACCENTS = ((73, 220, 255), (99, 233, 178), (163, 131, 255), (255, 139, 128), (255, 197, 93))
-ENEMY_COLORS = {"crawler": (110, 231, 153), "skimmer": (186, 138, 255), "warden": (255, 158, 82)}
+ENEMY_COLORS = {"crawler": (110, 231, 153), "skimmer": (186, 138, 255), "warden": (255, 158, 82),
+                "broodkeeper": (255, 109, 146), "runner": (255, 218, 112)}
 
 
 @lru_cache(maxsize=24)
@@ -17,7 +18,7 @@ def enemy_sprite(kind, facing, frame):
     dark, light = mix(color, INK, .63), mix(color, (246, 255, 255), .55)
     pg.draw.ellipse(surface, (6, 12, 21, 172), (17, 91, 86, 13))
     bob = (0, 3, 5, 3)[frame]
-    if kind == "crawler":
+    if kind in ("crawler", "runner"):
         for x, lift in ((23, bob), (70, 5-bob)):
             pg.draw.rect(surface, INK, (x, 65-lift, 27, 24), border_radius=8)
             pg.draw.rect(surface, dark, (x+3, 67-lift, 21, 17), border_radius=6)
@@ -31,6 +32,21 @@ def enemy_sprite(kind, facing, frame):
         pg.draw.circle(surface, dark, (60, 55-bob), 15)
         pg.draw.line(surface, light, (26, 67-bob), (40, 68-bob), 4)
         pg.draw.line(surface, light, (93, 67-bob), (79, 68-bob), 4)
+    elif kind == "broodkeeper":
+        # Hex-armored shell, three eyes and amber brood chambers.
+        shell = [(10, 48-bob), (33, 22-bob), (87, 22-bob), (110, 48-bob),
+                 (101, 82-bob), (60, 94-bob), (19, 82-bob)]
+        pg.draw.polygon(surface, INK, shell)
+        pg.draw.polygon(surface, dark, [(15, 50-bob), (36, 27-bob), (84, 27-bob), (105, 50-bob),
+                                       (96, 78-bob), (60, 89-bob), (24, 78-bob)])
+        pg.draw.polygon(surface, color, [(36, 31-bob), (84, 31-bob), (95, 51-bob), (60, 74-bob),
+                                        (25, 51-bob)])
+        for x in (27, 93):
+            pg.draw.circle(surface, INK, (x, 70-bob), 12)
+            pg.draw.circle(surface, (255, 203, 100), (x, 70-bob), 6)
+        pg.draw.rect(surface, INK, (34, 41-bob, 52, 24), border_radius=8)
+        for x in (44, 76):
+            pg.draw.circle(surface, light, (x, 53-bob), 4)
     else:
         for x in (11, 86):
             pg.draw.rect(surface, INK, (x, 44, 23, 45), border_radius=8)
@@ -44,27 +60,32 @@ def enemy_sprite(kind, facing, frame):
     gx, gy = 60 + dx*8, 54-bob + dy*4
     pg.draw.circle(surface, INK, (gx, gy), 9)
     pg.draw.circle(surface, light, (gx, gy), 5 if kind != "warden" else 6)
-    return pg.transform.smoothscale(surface, (49, 49))
+    size = 68 if kind == "broodkeeper" else 39 if kind == "runner" else 49
+    return pg.transform.smoothscale(surface, (size, size))
 
 
-def hatch_icon(screen, center, unlocked, final, pulse):
-    x, y = center
-    color = (119, 239, 177) if unlocked else (226, 146, 98)
-    pg.draw.rect(screen, INK, (x-18, y-18, 36, 36), border_radius=8)
-    pg.draw.rect(screen, mix(color, INK, .80), (x-15, y-15, 30, 30), border_radius=6)
-    outline = mix(color, (250, 255, 255), pulse * .32) if unlocked else mix(color, INK, .30)
-    pg.draw.rect(screen, outline, (x-15, y-15, 30, 30), 2, border_radius=6)
-    if unlocked:
-        if final:
-            pg.draw.polygon(screen, outline, [(x-8, y+5), (x+2, y+5), (x+2, y+9),
-                                             (x+10, y), (x+2, y-9), (x+2, y-5), (x-8, y-5)])
-        else:
-            for offset in (-5, 2):
-                pg.draw.lines(screen, outline, False,
-                              [(x-6, y+offset-3), (x, y+offset+3), (x+6, y+offset-3)], 2)
-    else:
-        pg.draw.arc(screen, outline, (x-5, y-8, 10, 12), 0, math.pi, 2)
-        pg.draw.rect(screen, outline, (x-7, y-2, 14, 10), border_radius=2)
+@lru_cache(maxsize=3)
+def edge_hazard(width):
+    overlay = pg.Surface((width, 67), pg.SRCALPHA)
+    for y in range(67):
+        opacity = round(150 * (y / 66) ** 2.1)
+        pg.draw.line(overlay, (203, 35, 75, opacity), (0, y), (width, y))
+    for x in range(-15, width, 16):
+        pg.draw.line(overlay, (255, 139, 120, 139), (x, 66), (x + 6, 60), 2)
+    return overlay
+
+
+def gate_mark(screen, top_left):
+    x, y = top_left
+    # Amber rivets mark the rows you must break through to keep climbing.
+    for off in (10, 15, 20, 25, 30):
+        pg.draw.line(screen, (246, 165, 84), (x+off, y+33), (x+off+2, y+30), 1)
+
+
+def incoming(screen, x, y, kind):
+    color = ENEMY_COLORS[kind]
+    points = [(x-5, y-3), (x+5, y-3), (x, y+3)]
+    pg.draw.polygon(screen, color, points)
 
 
 def warning_tile(screen, left, top, size, bright, *, impact=False):
@@ -79,15 +100,25 @@ def warning_tile(screen, left, top, size, bright, *, impact=False):
 
 
 def draw_enemy(screen, enemy, center, frame):
-    sprite = enemy_sprite(enemy.kind, enemy.facing, frame)
+    icon = "runner" if enemy.summoned else enemy.kind
+    sprite = enemy_sprite(icon, enemy.facing, frame)
     screen.blit(sprite, sprite.get_rect(center=center))
     x, y = center
+    if enemy.summoning:
+        progress = 1 - enemy.summoning / .90
+        pg.draw.circle(screen, (255, 203, 100), center, round(28 + progress*17), 3)
+    if enemy.entry:
+        pg.draw.circle(screen, mix(ENEMY_COLORS[icon], INK, .28), center, round(17 + 20*enemy.entry), 1)
     if enemy.hit_flash:
         pg.draw.circle(screen, (248, 247, 235), center, 18, 2)
     if enemy.chill:
         pg.draw.circle(screen, (102, 217, 255), center, 20, 2)
     if enemy.max_hp > 1:
-        for hp in range(enemy.max_hp):
-            color = ENEMY_COLORS[enemy.kind] if hp < enemy.hp else (62, 52, 53)
-            pg.draw.rect(screen, INK, (x-16 + 8*hp, y-21, 8, 6), border_radius=2)
-            pg.draw.rect(screen, color, (x-15 + 8*hp, y-20, 6, 4), border_radius=2)
+        width = 54 if icon == "broodkeeper" else 32
+        top = y - (30 if icon == "broodkeeper" else 21)
+        bar = pg.Rect(x - width//2, top, width, 6)
+        pg.draw.rect(screen, INK, bar, border_radius=3)
+        bar.inflate_ip(-2, -2)
+        bar.width = round(bar.width * enemy.hp / enemy.max_hp)
+        if bar.width:
+            pg.draw.rect(screen, ENEMY_COLORS[icon], bar, border_radius=2)

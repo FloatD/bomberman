@@ -1,7 +1,7 @@
 """Small, optional SDL_mixer soundscape for Blast Arena.
 
-The original Undertow Circuit score streams from an Ogg file; short original
-synth effects stay in memory. Rendering and game input work with no device.
+The original Undertow Circuit and Redline Below scores stream from Ogg files.
+Short original synth effects stay in memory; no device is required to play.
 """
 from array import array
 from io import BytesIO
@@ -15,25 +15,34 @@ import wave
 import pygame as pg
 
 TRACK = Path(__file__).resolve().parent / "assets" / "undertow.ogg"
-SCENE_LEVEL = {"menu": 0.62, "versus": 0.90, "rogue": 1.0, "pause": 0.30}
+ROGUE_TRACK = TRACK.with_name("redline_below.ogg")
+ROGUE_SCENES = {"rogue", "rogue_pause"}
+SCENE_LEVEL = {"menu": 0.62, "versus": 0.90, "pause": 0.30, "rogue": 1.0, "rogue_pause": 0.31}
 RATE = 22050
 DURATIONS = {
     "plant": 0.19, "blast": 0.52, "pickup": 0.33, "hurt": 0.27,
     "enemy_down": 0.32, "descend": 0.64, "portal": 0.38, "shoot": 0.21,
     "click": 0.085, "charge": 0.34, "victory": 0.85, "defeat": 0.60,
-    "kick": 0.24, "freeze": 0.44,
+    "kick": 0.24, "freeze": 0.44, "fuse": 0.11, "enemy_spawn": 0.29,
+    "boss_spawn": 0.74, "summon": 0.51,
 }
-PRIORITY = {"hurt", "pickup", "descend", "victory", "defeat"}
-MIN_INTERVAL = {"blast": 0.075, "shoot": 0.085, "hurt": 0.070, "enemy_down": 0.060}
+PRIORITY = {"hurt", "pickup", "descend", "victory", "defeat", "boss_spawn"}
+MIN_INTERVAL = {
+    "blast": 0.075, "shoot": 0.085, "hurt": 0.070, "enemy_down": 0.060,
+    "plant": 0.058, "pickup": 0.059, "fuse": 0.089, "charge": 0.055,
+    "enemy_spawn": 0.105, "summon": 0.125,
+}
+ROGUE_EFFECTS = {"blast", "plant", "pickup", "charge", "enemy_down"}
+ROGUE_DURATIONS = {"blast": 0.58, "plant": 0.21, "pickup": 0.36, "charge": 0.39, "enemy_down": 0.32}
 
 
 def _unit(value):
     return min(1.0, max(0.0, float(value)))
 
 
-def _effect(name, variant=0):
+def _effect(name, variant=0, rogue=False):
     """Make a mono 16-bit WAV in memory; SDL converts to the output format."""
-    duration = DURATIONS[name]
+    duration = ROGUE_DURATIONS.get(name, DURATIONS[name]) if rogue else DURATIONS[name]
     rng = random.Random(37 + list(DURATIONS).index(name) * 11 + variant)
     pcm = array("h")
     phase = low = rumble = 0.0
@@ -43,7 +52,52 @@ def _effect(name, variant=0):
         noise = rng.uniform(-1.0, 1.0)
         low += (noise - low) * 0.068
         rumble += (noise - rumble) * 0.016
-        if name == "blast":
+        if name == "blast" and rogue:
+            f = 46 + 124 * exp(-29 * t)
+            amp = (0.70 * sin(phase) + 0.18 * sin(phase * 2.01) + 1.22 * rumble) * exp(-8.1 * t)
+            amp += (0.28 * (noise - low) + 0.43 * low) * exp(-38 * t)
+            amp += 0.22 * sin(tau * (166 * t - 91 * t * t)) * exp(-14 * t)
+        elif name == "plant" and rogue:
+            f = 122 + 166 * exp(-40 * t)
+            amp = (0.57 * sin(phase) + 0.24 * low) * exp(-27 * t)
+            if t > 0.064:
+                age = t - 0.064
+                amp += (0.26 * sin(tau * 530 * age) + 0.10 * sin(tau * 930 * age)) * exp(-33 * age)
+        elif name == "pickup" and rogue:
+            f = 587.33 if t < 0.075 else (880 if t < 0.15 else 1174.66)
+            age = t - (0.15 if t >= 0.15 else (0.075 if t >= 0.075 else 0))
+            amp = (0.48 * sin(phase) + 0.12 * sin(phase * 2.005)) * exp(-15 * age)
+            amp += 0.09 * sin(tau * 587.33 * t) * (1 - exp(-27 * t)) * exp(-9 * t)
+        elif name == "charge" and rogue:
+            f = 235 + 198 * (t / duration) ** 1.5
+            rev = 0.78 + 0.22 * sin(tau * (12 * t + 21 * t * t))
+            amp = 0.31 * sin(phase + 0.24 * sin(phase * 2)) + 0.16 * sin(phase * 1.501)
+            amp *= rev * sin(3.141592653589793 * t / duration) ** 1.1
+        elif name == "enemy_down" and rogue:
+            f = 77 + 107 * exp(-21 * t)
+            amp = (0.45 * sin(phase) + 0.17 * sin(phase * 2) + 0.32 * low) * exp(-13 * t)
+            amp += 0.33 * sin(tau * (436 * t - 509 * t * t)) * exp(-13 * t)
+        elif name == "fuse":
+            f = 710 + 295 * exp(-65 * t)
+            amp = (0.30 * sin(phase) + 0.11 * sin(phase * 1.52) + 0.15 * low) * exp(-45 * t)
+        elif name == "enemy_spawn":
+            f = 132 + 298 * (t / duration) ** 1.22
+            amp = (0.36 * sin(phase * 0.995) + 0.16 * sin(phase * 1.503) + 0.15 * low)
+            amp *= sin(3.141592653589793 * t / duration) ** 1.35
+        elif name == "boss_spawn":
+            f = 68 + 115 * exp(-14 * t)
+            pulse = 0.65 * exp(-7 * t)
+            if t > 0.25:
+                pulse += 0.53 * exp(-6 * (t - 0.25)) * min(1.0, 28 * (t - 0.25))
+            amp = (0.51 * sin(phase) + 0.26 * sin(phase * 2.01) + 0.22 * sin(phase * 3)
+                   + 0.72 * rumble) * pulse
+            amp += 0.15 * sin(tau * (145 * t - 31 * t * t)) * sin(3.141592653589793 * t / duration) ** 2
+        elif name == "summon":
+            f = 166 + 155 * t / duration
+            pulse = 0.31 + 0.69 * max(0.0, sin(tau * (7.2 * t - 2 * t * t))) ** 2
+            amp = (0.39 * sin(phase + 0.38 * sin(phase * 1.508)) + 0.29 * low) * pulse
+            amp *= sin(3.141592653589793 * t / duration) ** 1.35
+        elif name == "blast":
             f = 41 + 116 * exp(-28 * t)
             amp = (0.50 * sin(phase) + 1.30 * rumble + 0.52 * low) * exp(-8.5 * t)
             amp += 0.21 * (noise - low) * exp(-41 * t)
@@ -118,7 +172,7 @@ class Audio:
         self.sfx_volume = 0.65
         self.scene = "menu"
         self.ready = False
-        self._music_loaded = False
+        self._loaded_track = None
         self._music_playing = False
         self._sounds = {}
         self._last = {}
@@ -139,18 +193,24 @@ class Audio:
                     pg.mixer.music.pause()
                     self._music_playing = False
                 return
-            if not self._music_loaded:
-                pg.mixer.music.load(str(TRACK))
+            track = ROGUE_TRACK if self.scene in ROGUE_SCENES else TRACK
+            switch = self._loaded_track != track
+            if switch:
+                pg.mixer.music.load(str(track))
             pg.mixer.music.set_volume(self.music_volume * SCENE_LEVEL.get(self.scene, 1.0))
-            if not self._music_loaded:
-                pg.mixer.music.play(loops=-1, fade_ms=650)
-                self._music_loaded = True
+            if switch:
+                pg.mixer.music.play(loops=-1, fade_ms=480)
+                self._loaded_track = track
             elif not self._music_playing:
                 pg.mixer.music.unpause()
             self._music_playing = True
         except (OSError, pg.error):
             # Missing/unsupported music must not silence sound effects.
             return
+
+    @property
+    def track_title(self):
+        return "Redline Below" if self.scene in ROGUE_SCENES else "Undertow Circuit"
 
     def set_scene(self, scene):
         self.scene = scene
@@ -178,7 +238,8 @@ class Audio:
             if channel is None:
                 return
             variant = self._variant.get(name, 0) if name in MIN_INTERVAL else 0
-            key = name, variant
+            rogue = self.scene in ROGUE_SCENES and name in ROGUE_EFFECTS
+            key = name, variant, rogue
             if key not in self._sounds:
                 sound = pg.mixer.Sound(file=_effect(*key))
                 sound.set_volume(self.sfx_volume)
