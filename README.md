@@ -10,6 +10,7 @@ python blast_arena.py
 - **Lobby:** Press **A** on each controller or **Space** on the keyboard to claim a seat. Unclaimed seats are NPCs. Press the Xbox **Menu** (☰) button or **Enter** to continue.
 - **Match setup:** Use the D-pad, left stick or arrow keys to navigate, and **A**, **Space** or left/right to change a setting. Choose Normal, Random Maze or Portal Works, and toggle laser/rocket drops and slow-bomb drops independently. Regular bombs and bomb/speed upgrades stay enabled. Press **Menu** or **Enter** to start, or **B** or **Esc** to return to the lobby.
 - **In game:** Move with the left stick, D-pad, WASD or arrow keys. Press **A** or **Space** to use your current ability. Press **Menu** or **P** to pause.
+- **Display:** Click **Fullscreen** in the lobby, Match Setup or pause menu. Press **F11** or the Xbox **View** button to toggle it at any time without restarting the round. Switching back restores your previous window size.
 
 In Match Setup, press **F1** or controller **X** to show the debug crate-weight editor. Use up/down to select a row and left/right (or the on-screen minus/plus buttons) to change its weight. The percentages are shares of item drops, not chances per crate. These overrides apply to rounds started with debug mode on, and **Reset weights** restores the JSON defaults. Nothing is written to the file.
 

@@ -25,18 +25,21 @@ NPC_PROFILES = {
 }
 NPC_DIFFICULTIES = tuple(NPC_PROFILES)
 HARD_REACTION_TIME = 0.24
-PAD_ACTIONS = ("bomb", "pause", "laser", "rocket", "portal")
-PAD_BUTTONS = (0, 7, 1, 2, 5)
+PAD_ACTIONS = ("bomb", "pause", "laser", "rocket", "portal", "fullscreen")
+PAD_BUTTONS = (0, 7, 1, 2, 5, 6)
 STANDARD_PAD_BUTTONS = {
     pg.CONTROLLER_BUTTON_A: "bomb",
     pg.CONTROLLER_BUTTON_START: "pause",
     pg.CONTROLLER_BUTTON_B: "laser",
     pg.CONTROLLER_BUTTON_X: "rocket",
     pg.CONTROLLER_BUTTON_RIGHTSHOULDER: "portal",
+    pg.CONTROLLER_BUTTON_BACK: "fullscreen",
 }
 SETUP_BUTTON = pg.Rect(340, 516, 320, 56)
 START_BUTTON = pg.Rect(340, 579, 320, 56)
 BACK_BUTTON = pg.Rect(200, 579, 128, 56)
+FULLSCREEN_BUTTON = pg.Rect(788, 24, 188, 38)
+DISPLAY_MENU_STATES = ("players", "controls", "setup", "pause")
 MENU_KEYS = {
     pg.K_LEFT: (-1, 0), pg.K_a: (-1, 0), pg.K_RIGHT: (1, 0), pg.K_d: (1, 0),
     pg.K_UP: (0, -1), pg.K_w: (0, -1), pg.K_DOWN: (0, 1), pg.K_s: (0, 1),
@@ -1148,6 +1151,8 @@ class Game:
         self.screen = pg.display.set_mode(
             (WIDTH, HEIGHT), pg.RESIZABLE
         )
+        self.fullscreen = False
+        self.windowed_size = self.screen.get_size()
         pg.display.set_caption("Blast Arena | Controller Party")
 
         self.canvas = pg.Surface((WIDTH, HEIGHT))
@@ -1302,15 +1307,35 @@ class Game:
         else:
             self.notice = "All four characters are claimed."
 
+    def toggle_fullscreen(self):
+        if self.fullscreen:
+            size, flags = self.windowed_size, pg.RESIZABLE
+        else:
+            self.windowed_size = self.screen.get_size()
+            size, flags = (0, 0), pg.FULLSCREEN
+        try:
+            screen = pg.display.set_mode(size, flags)
+        except pg.error:
+            self.notice = "Could not switch display mode."
+            return
+        self.screen = screen
+        self.fullscreen = not self.fullscreen
+
+    def viewport(self):
+        """The scaled canvas bounds, shared by drawing and mouse hit testing."""
+        width, height = self.screen.get_size()
+        scale = min(width / WIDTH, height / HEIGHT)
+        w, h = max(1, int(WIDTH * scale)), max(1, int(HEIGHT * scale))
+        return pg.Rect((width - w) // 2, (height - h) // 2, w, h)
+
     def menu_click(self, event):
         if event.type != pg.MOUSEBUTTONDOWN or event.button != 1:
             return -1, -1
-        width, height = self.screen.get_size()
-        scale = min(width / WIDTH, height / HEIGHT)
-        return (
-            (event.pos[0] - (width - WIDTH * scale) / 2) / scale,
-            (event.pos[1] - (height - HEIGHT * scale) / 2) / scale,
-        )
+        rect = self.viewport()
+        if not rect.collidepoint(event.pos):
+            return -1, -1
+        x, y = event.pos
+        return (x - rect.left) * WIDTH / rect.width, (y - rect.top) * HEIGHT / rect.height
 
     def events(self):
         if self.state == "setup":
@@ -1362,6 +1387,12 @@ class Game:
             key = e.key if e.type == pg.KEYDOWN else None
             if key == pg.K_KP_ENTER:
                 key = pg.K_RETURN
+
+            if (key == pg.K_F11 or action == "fullscreen"
+                    or (self.state in DISPLAY_MENU_STATES
+                        and FULLSCREEN_BUTTON.collidepoint(self.menu_click(e)))):
+                self.toggle_fullscreen()
+                continue
 
             if key == pg.K_ESCAPE:
                 if self.binding:
@@ -1553,27 +1584,24 @@ class Game:
                     (255, 199, 82), True
                 )
 
-        size = self.screen.get_size()
-        scale = min(
-            size[0] / WIDTH, size[1] / HEIGHT
-        )
-        scaled = pg.transform.smoothscale(
-            self.canvas,
-            (
-                max(1, int(WIDTH * scale)),
-                max(1, int(HEIGHT * scale)),
-            ),
-        )
+        if self.state in DISPLAY_MENU_STATES:
+            self.draw_fullscreen_button()
 
+        viewport = self.viewport()
+        scaled = pg.transform.smoothscale(self.canvas, viewport.size)
         self.screen.fill((6, 10, 18))
-        self.screen.blit(
-            scaled,
-            (
-                (size[0] - scaled.get_width()) // 2,
-                (size[1] - scaled.get_height()) // 2,
-            ),
-        )
+        self.screen.blit(scaled, viewport.topleft)
         pg.display.flip()
+
+    def draw_fullscreen_button(self):
+        rect = FULLSCREEN_BUTTON
+        accent = COLORS[0] if self.fullscreen else (143, 161, 187)
+        self.panel(rect, border=accent)
+        self.text("Fullscreen: " + ("On" if self.fullscreen else "Off"),
+                  rect.x + 13, rect.y + 11, 20)
+        keycap = pg.Rect(rect.right - 49, rect.y + 8, 37, 22)
+        pg.draw.rect(self.canvas, (28, 44, 62), keycap, border_radius=5)
+        self.text("F11", *keycap.center, 20, accent, True)
 
     def draw_menu(self):
         self.text("BLAST ARENA", 502, 118, 78, (3, 8, 15), True)
@@ -1831,7 +1859,7 @@ class Game:
         self.draw_crate_drops()
         self.text(
             ("DEBUG: 1 bomb  2 laser  3 rocket  4 slow  |  X cycles" if self.debug
-             else "Space / A: use ability     P / Start: pause     F1: debug"),
+             else "Space / A: ability     P / Start: pause     F11: fullscreen     F1: debug"),
             30, 736, 20, (143, 161, 187)
         )
 
