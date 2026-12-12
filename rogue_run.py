@@ -6,6 +6,10 @@ import random
 
 ROGUE_COLS, ROGUE_ROWS = 29, 15
 MAX_LEVEL = 5
+ROGUE_DIFFICULTIES = {
+    "standard": ("Standard", "Your own bomb blasts cost a heart."),
+    "bomb_safe": ("Bomb Safe", "Planted bomb blasts don't damage players."),
+}
 SEGMENT_ROWS = 7
 FIRST_GATE = 4
 FIRST_BOSS = 32
@@ -72,7 +76,10 @@ class RogueRun:
     cols, rows = ROGUE_COLS, ROGUE_ROWS
     is_rogue = True
 
-    def __init__(self, *, seats=(0,), seed=None, **options):
+    def __init__(self, *, seats=(0,), seed=None, difficulty="standard", **options):
+        if difficulty not in ROGUE_DIFFICULTIES:
+            raise ValueError(f"Unknown Depth Run difficulty: {difficulty}")
+        self.difficulty = difficulty
         self.map_seed = random.Random(seed).getrandbits(64)
         self.camera_top = START_SCROLL
         self.height = 0.0
@@ -312,6 +319,13 @@ class RogueRun:
         self.cue("hurt", p.pos)
         if not p.hp:
             p.alive = False
+
+    def touch_fire(self, player):
+        # Both the initial blast and its lingering fire use this entry point.
+        # Rockets aren't planted bombs, and enemies damage players separately.
+        if self.difficulty == "bomb_safe" and self.fire_planted.get(player.pos, True):
+            return
+        super().touch_fire(player)
 
     def eliminate(self, player, owner):
         # Real friendly fire is off in co-op; your own bombs can still cost a heart.

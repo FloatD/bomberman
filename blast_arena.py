@@ -10,7 +10,7 @@ import arena_art as art
 import rogue_art
 from arena_audio import Audio
 from arena_settings import AudioOptions
-from rogue_run import MAX_LEVEL, ROGUE_COLS, RogueRun, aim_cardinal
+from rogue_run import MAX_LEVEL, ROGUE_COLS, ROGUE_DIFFICULTIES, RogueRun, aim_cardinal
 from crate_drop_rules import BASE_PICKUPS, DropConfigError, DropRules, load_drop_rules
 
 COLS, ROWS, TILE = 17, 15, 40
@@ -213,6 +213,7 @@ class Arena:
         self.fire = {}
         self.blast_visuals = []
         self.fire_owner = {}
+        self.fire_planted = {}
         self.slow_blast = {}
         self.slow_owner = {}
         self.slow_scored = {}
@@ -502,7 +503,7 @@ class Arena:
             if bomb.slow and bomb.pos == p.pos:
                 bomb.fuse = 0
         if p.pos in self.fire:
-            self.eliminate(p, self.fire_owner.get(p.pos))
+            self.touch_fire(p)
         if p.pos in self.slow_blast:
             self.apply_slow(p, p.pos)
 
@@ -602,6 +603,9 @@ class Arena:
         if owner is not None and 0 <= owner < len(self.players):
             self.players[owner].score += points
 
+    def touch_fire(self, player):
+        self.eliminate(player, self.fire_owner.get(player.pos))
+
     def eliminate(self, player, owner):
         if player.alive:
             player.alive = False
@@ -689,6 +693,7 @@ class Arena:
                 self.destroy_crate(cell, owner)
                 self.fire[cell] = 0.65
                 self.fire_owner[cell] = owner
+                self.fire_planted[cell] = planted
         if slow:
             for player in self.players:
                 if player.alive and player.pos in cells:
@@ -696,7 +701,7 @@ class Arena:
         else:
             for player in self.players:
                 if player.alive and player.pos in cells:
-                    self.eliminate(player, owner)
+                    self.touch_fire(player)
         return cells
 
     def rocket_target_at(self, cell):
@@ -1116,6 +1121,7 @@ class Arena:
         ]
         self.slow_blast = {c: t - dt for c, t in self.slow_blast.items() if t > dt}
         self.fire_owner = {c: owner for c, owner in self.fire_owner.items() if c in self.fire}
+        self.fire_planted = {c: planted for c, planted in self.fire_planted.items() if c in self.fire}
         self.slow_owner = {c: owner for c, owner in self.slow_owner.items() if c in self.slow_blast}
         self.slow_scored = {c: scored for c, scored in self.slow_scored.items() if c in self.slow_blast}
         self.beams = [(start, end, t - dt) for start, end, t in self.beams if t > dt]
@@ -1180,7 +1186,7 @@ class Arena:
 
         for p in self.players:
             if p.alive and p.pos in self.fire:
-                self.eliminate(p, self.fire_owner.get(p.pos))
+                self.touch_fire(p)
 
         self.check_round_end()
 
@@ -1355,6 +1361,7 @@ class Game:
         self.claims = [None] * 4
         self.map_type = "normal"
         self.mode = "versus"
+        self.rogue_difficulty = "standard"
         self.weapons = True
         self.slow_bombs = True
         self.npc_difficulty = "medium"
@@ -1452,7 +1459,7 @@ class Game:
             if not seats:
                 self.claims[0] = "keyboard"  # Start solo without a separate join step.
                 seats = [0]
-            self.arena = RogueArena(seats=seats, **options)
+            self.arena = RogueArena(seats=seats, difficulty=self.rogue_difficulty, **options)
         else:
             self.arena = Arena(len(seats), map_type=self.map_type, **options)
             for player, device in zip(self.arena.players, self.claims):
@@ -1481,7 +1488,10 @@ class Game:
              "Enables ice trap pickups."),
         ]
         if self.mode == "rogue":
-            return [mode, *drops]
+            difficulty = ("rogue_difficulty", "Difficulty",
+                          tuple((key, name) for key, (name, _) in ROGUE_DIFFICULTIES.items()),
+                          ROGUE_DIFFICULTIES[self.rogue_difficulty][1])
+            return [mode, difficulty, *drops]
         return [
             ("map_type", "Map", tuple((key, name) for key, (name, _) in MAPS.items()),
              MAPS[self.map_type][1]),
@@ -2062,9 +2072,9 @@ class Game:
         if self.weight_editor_open:
             self.draw_weight_editor()
         if self.mode == "rogue":
-            self.text("Blast through the crate gates. Keep climbing.", CX, 464, 24,
+            self.text("Blast through the crate gates. Keep climbing.", CX, 515, 24,
                       (169, 188, 208), True)
-            self.text("Enemies arrive from above. The bottom edge is lethal.", CX, 490, 24,
+            self.text("Enemies arrive from above. The bottom edge is lethal.", CX, 541, 24,
                       (169, 188, 208), True)
 
         self.panel(BACK_BUTTON)
@@ -2287,6 +2297,8 @@ class Game:
 
         self.text("DEPTH RUN", ox, 16, 36, (228, 245, 255))
         self.text(f"{int(a.height):04d} m", ox + 196, 24, 28, accent)
+        if a.difficulty == "bomb_safe":
+            self.text("BOMB SAFE", ox + 294, 28, 20, (119, 239, 177))
         near_edge = any(a.bottom - p.y < 2 for p in a.players if p.alive)
         goal = "TRAILING EDGE! MOVE UP" if near_edge else "BLAST THE GATES. CLIMB."
         self.text(f"THREAT {a.threat}    /    {goal}",

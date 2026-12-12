@@ -30,7 +30,7 @@ The arena continuously scrolls down as you climb **up**. Blast a hole through ea
 - **Warden** takes at least four hits and telegraphs a two-heart shockwave.
 - **Broodkeeper** is a recurring boss that spawns fast Crawlers. Its first arrival is at 32 m; an amber ring warns you before each summon.
 
-Enemies drop upgrades. All three permanent player stats cap at **5**. Each firepower pickup adds **one tile per direction**, never multiplies blast range; walls still stop blasts and crates stop an arm on impact. The firepower cap applies to Versus too. Separate bombs can still chain. Your own bombs hurt you; your teammates' do not.
+Enemies drop upgrades. All three permanent player stats cap at **5**. Each firepower pickup adds **one tile per direction**, never multiplies blast range; walls still stop blasts and crates stop an arm on impact. The firepower cap applies to Versus too. Separate bombs can still chain. **Difficulty:** **Standard** (the default) keeps the existing rules: your own bombs can hurt you, but your teammates' bombs can't. **Bomb Safe** removes damage from planted bombs and their lingering fire for everyone in the run. Bombs still destroy crates and hurt enemies. Enemy attacks, the trailing edge, and self-damage from rockets are unchanged.
 
 Depth Run has its own soundtrack, *Redline Below*, and distinct pickup, fuse, explosion, enemy and boss effects. Versus keeps *Undertow Circuit*. The shared **F2 / Xbox Y** audio settings still let you mute music or adjust it separately from effects.
 
