@@ -122,3 +122,81 @@ def draw_enemy(screen, enemy, center, frame):
         bar.width = round(bar.width * enemy.hp / enemy.max_hp)
         if bar.width:
             pg.draw.rect(screen, ENEMY_COLORS[icon], bar, border_radius=2)
+
+
+def health_pips(screen, center, hp, maximum, width):
+    """High-contrast segmented health, readable both on the map and in cards."""
+    x, y = center
+    maximum = max(1, maximum)
+    gap = 2 if width < 40 else 3
+    box = pg.Rect(x - width//2, y - 4, width, 8)
+    pg.draw.rect(screen, (9, 14, 25), box.inflate(3, 3), border_radius=4)
+    for i in range(maximum):
+        left = round(i * (width + gap) / maximum)
+        right = round((i+1) * (width + gap) / maximum) - gap
+        if right > left:
+            color = (255, 116, 151) if i < hp else (85, 65, 87)
+            pg.draw.rect(screen, color, (box.x + left, box.y, right - left, box.height), border_radius=2)
+
+
+def shield_mark(screen, center):
+    x, y = center
+    rect = pg.Rect(x - 20, y - 20, 40, 40)
+    for start in (.28, math.pi + .28):
+        pg.draw.arc(screen, (127, 245, 214), rect, start, start + 1.62, 2)
+
+
+def shield_icon(screen, center, color):
+    x, y = center
+    guard = [(x - 6, y - 5), (x, y - 7), (x + 6, y - 5), (x + 5, y + 3),
+             (x, y + 7), (x - 5, y + 3)]
+    pg.draw.polygon(screen, mix(color, INK, .74), guard)
+    pg.draw.polygon(screen, color, guard, 1)
+
+
+def class_bomb_mark(screen, center, motion, direction, phase):
+    x, y = center
+    dx, dy = direction or (0, 0)
+    color = (255, 188, 119) if motion == "throw" else (196, 146, 255)
+    if dx or dy:
+        for i in (-5, 5):
+            offset = x - i*dy, y + i*dx
+            pg.draw.line(screen, mix(color, INK, .28),
+                         (offset[0] - 25*dx, offset[1] - 25*dy),
+                         (offset[0] - 12*dx, offset[1] - 12*dy), 2)
+    if motion == "seek":
+        point = phase * .50
+        pg.draw.arc(screen, color, (x - 17, y - 17, 34, 34), point, point + 2.2, 2)
+    else:
+        pg.draw.arc(screen, color, (x - 17, y - 17, 34, 34), .18, 2.96, 2)
+
+
+def draw_sentry(screen, center, life, phase, *, facing, owner_color):
+    x, y = center
+    amber = (255, 192, 106)
+    dark = mix(amber, INK, .73)
+    live = mix(amber, INK, .28) if life < 1.5 and phase % 4 < 2 else amber
+    pg.draw.circle(screen, INK, center, 15)
+    pg.draw.circle(screen, dark, center, 13)
+    pg.draw.circle(screen, owner_color, center, 13, 1)
+    dx, dy = facing
+    mag = math.hypot(dx, dy) or 1
+    nx, ny = dx / mag, dy / mag
+    if dx or dy:
+        nose = round(x + nx * 13), round(y + ny * 13)
+        pg.draw.line(screen, (33, 38, 53), center, nose, 7)
+        pg.draw.line(screen, live, center, nose, 4)
+    for guard in ((x - 11, y + 9), (x, y + 13), (x + 11, y + 9)):
+        pg.draw.line(screen, live, (x, y + 3), guard, 2)
+    pg.draw.rect(screen, live, (x - 9, y - 9, 18, 16), border_radius=4)
+    pg.draw.rect(screen, (33, 38, 53), (x - 6, y - 6, 12, 9), border_radius=3)
+    pg.draw.circle(screen, (255, 242, 191), (x, y - 1), 3)
+    pg.draw.arc(screen, live, (x - 17, y - 17, 34, 34), .30, 2.8, 2)
+
+
+def sentry_pulse(screen, center, vx, vy):
+    x, y = center
+    scale = math.hypot(vx, vy) or 1
+    tail = round(x - 14*vx/scale), round(y - 14*vy/scale)
+    pg.draw.line(screen, (255, 184, 96), tail, center, 3)
+    pg.draw.circle(screen, (255, 242, 191), center, 3)

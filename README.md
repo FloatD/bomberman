@@ -1,6 +1,6 @@
 # Blast Arena
 
-A widescreen Bomberman-style game for up to four local players. Play Versus or descend together in Depth Run.
+A widescreen Bomberman-style game for up to four local players. Play Versus or climb together in Depth Run.
 
 ```sh
 python -m pip install -r requirements.txt
@@ -23,14 +23,23 @@ Slow bombs use a snowflake icon on the board, in drops, and in the HUD. Planted 
 
 In Match Setup, choose **Game mode → Depth Run** (or press **Tab**). Join with controllers for local co-op, or start straight away for solo keyboard play. Move freely in any direction with WASD, arrows, the D-pad or the analog stick. Bombs still plant on the grid, and lasers and rockets aim in four directions.
 
-The arena continuously scrolls down as you climb **up**. Blast a hole through each full-width crate gate, then move through it before the trailing edge catches you. You start with three hearts, and the rising pressure never resets to a new room or level. The scroll speeds up, enemies arrive more frequently, and tougher variants appear the higher you go. Beat your own height on the next run.
+The arena continuously scrolls down as you climb **up**. Random left, center and right lanes are linked by open landings. Blast through a crate gate and keep climbing before the trailing edge catches you. You start with three hearts, and the rising pressure never resets to a new room or level. The scroll speeds up, enemies arrive more frequently, and tougher variants appear the higher you go. Beat your own height on the next run.
 
 - **Crawler** chases you straight through planted bombs.
 - **Skimmer** flies over crates and marks a straight lane before firing.
 - **Warden** takes at least four hits and telegraphs a two-heart shockwave.
-- **Broodkeeper** is a recurring boss that spawns fast Crawlers. Its first arrival is at 32 m; an amber ring warns you before each summon.
+- **Broodmother** first arrives at 32 m, then hovers near the top of the screen and summons fast Crawlers that must navigate around walls and crates. An amber ring telegraphs each summon.
 
-Enemies drop upgrades. All three permanent player stats cap at **5**. Each firepower pickup adds **one tile per direction**, never multiplies blast range; walls still stop blasts and crates stop an arm on impact. The firepower cap applies to Versus too. Separate bombs can still chain. **Difficulty:** **Standard** (the default) keeps the existing rules: your own bombs can hurt you, but your teammates' bombs can't. **Bomb Safe** removes damage from planted bombs and their lingering fire for everyone in the run. Bombs still destroy crates and hurt enemies. Enemy attacks, the trailing edge, and self-damage from rockets are unchanged.
+**Difficulty:** Easy scrolls slowest and makes planted bomb blasts harmless to players. Normal scrolls slower than the original and your own bombs can damage you. Hard keeps the original scroll speed and self-damage. In co-op your bombs never damage teammates. Enemy attacks and the trailing edge are dangerous on all difficulties.
+
+**Classes:** With Classes set to **Random**, each pilot rolls a distinct class at the start of each run. Switch Classes off to use classic bombs.
+
+- **Knight:** Five hearts and a shield that absorbs a hit, then recharges in 4, 6, or 9 seconds on Easy, Normal, or Hard.
+- **Ranged:** Throws a bomb in the direction you're facing. It explodes on impact or when it reaches the end of its throw. Face an adjacent obstacle for a timed plant instead.
+- **Seeker:** Plants a bomb that hunts a nearby enemy through open lanes. Face an adjacent crate to leave a timed bomb for clearing a gate.
+- **Pusher:** Walk into regular bombs to kick them, or push an interior wall block when there is room behind it.
+
+**Upgrades:** Set the cap from **2 to 10** (default **5**) in Match Setup. Firepower adds exactly one tile per direction per pickup. Walls still stop blasts and crates stop an arm on impact. Laser, rocket, ice, and Sentry pickups stack separately. Your class bomb is always available on **Space / A**; use **Q / B** for laser, **R / X** for rocket, **E / RB** for ice, and **F / LB** for Sentry. A deployed Sentry lasts 12 seconds and takes one shot per second at visible enemies.
 
 Depth Run has its own soundtrack, *Redline Below*, and distinct pickup, fuse, explosion, enemy and boss effects. Versus keeps *Undertow Circuit*. The shared **F2 / Xbox Y** audio settings still let you mute music or adjust it separately from effects.
 

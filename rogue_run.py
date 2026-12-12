@@ -4,14 +4,24 @@ from dataclasses import dataclass
 import math
 import random
 
+import rogue_sentry
+from rogue_class_abilities import advance_class_bombs, arm_class_bomb, try_shove
+
 ROGUE_COLS, ROGUE_ROWS = 29, 15
 MAX_LEVEL = 5
 ROGUE_DIFFICULTIES = {
-    "standard": ("Standard", "Your own bomb blasts cost a heart."),
-    "bomb_safe": ("Bomb Safe", "Planted bomb blasts don't damage players."),
+    "easy": ("Easy", "Slowest scroll; planted bomb blasts don't hurt."),
+    "normal": ("Normal", "Slower scroll; your own bombs can hurt you."),
+    "hard": ("Hard", "Original scroll speed and self-damage."),
 }
+SCROLL_MULTIPLIERS = {"easy": .62, "normal": .80, "hard": 1.0}
+SHIELD_RECHARGE = {"easy": 4.0, "normal": 6.0, "hard": 9.0}
+ROGUE_CLASSES = ("knight", "ranged", "seeker", "pusher")
+ROGUE_SPECIALS = {"L": "laser", "R": "rocket", "T": "slow bomb", "U": "sentry"}
+SPECIAL_CHARGES = {"L": 2, "R": 2, "T": 2, "U": 1}
 SEGMENT_ROWS = 7
 FIRST_GATE = 4
+BROODMOTHER_HOVER = 2.2
 FIRST_BOSS = 32
 BOSS_SPACING = 39
 START_SCROLL = -float(ROGUE_ROWS // 2)
@@ -65,6 +75,7 @@ class Enemy:
     summoned: bool = False
     route_retry: float = 0.0
     summoning: float = 0.0
+    camera_anchor: float | None = None
 
     @property
     def pos(self):
@@ -76,10 +87,19 @@ class RogueRun:
     cols, rows = ROGUE_COLS, ROGUE_ROWS
     is_rogue = True
 
-    def __init__(self, *, seats=(0,), seed=None, difficulty="standard", **options):
+    def __init__(self, *, seats=(0,), seed=None, difficulty="normal",
+                 classes_enabled=False, upgrade_cap=MAX_LEVEL, **options):
         if difficulty not in ROGUE_DIFFICULTIES:
             raise ValueError(f"Unknown Depth Run difficulty: {difficulty}")
+        if type(upgrade_cap) is not int or not 2 <= upgrade_cap <= 10:
+            raise ValueError("Depth Run upgrade cap must be between 2 and 10.")
         self.difficulty = difficulty
+        self.classes_enabled = classes_enabled
+        self.upgrade_cap = upgrade_cap
+        self.shield_recharge = SHIELD_RECHARGE[difficulty]
+        self.sentry_enabled = options.get("weapons", True)
+        self.sentries = []
+        self.sentry_shots = []
         self.map_seed = random.Random(seed).getrandbits(64)
         self.camera_top = START_SCROLL
         self.height = 0.0
@@ -99,11 +119,16 @@ class RogueRun:
             raise ValueError("Depth Run needs one to four player seats.")
         super().__init__(humans=len(self.seats), seed=seed, map_type="depth", **options)
         center = self.cols // 2
+        class_rolls = dict(zip(sorted(self.seats), self.rng.sample(ROGUE_CLASSES, len(self.seats)))) if classes_enabled else {}
         for p in self.players:
             p.alive = p.human = p.number in self.seats
             p.x = float(center if self.human_count == 1 else center + p.number - 1.5)
             p.y = 0.0
             p.facing = (0, -1)
+            p.rogue_class = class_rolls.get(p.number, "classic")
+            if p.rogue_class == "knight":
+                p.max_hp = p.hp = 5
+            p.can_push = p.rogue_class == "pusher"
 
     @property
     def escalation(self):
@@ -116,7 +141,7 @@ class RogueRun:
     @property
     def scroll_speed(self):
         d = self.escalation
-        return .56 + 1.13 * d / (d + 2.45)
+        return (.56 + 1.13 * d / (d + 2.45)) * SCROLL_MULTIPLIERS[self.difficulty]
 
     @property
     def spawn_interval(self):
@@ -140,42 +165,65 @@ class RogueRun:
         self.build_row(0)
         self.extend_map()
 
+    def gate_lanes(self, segment):
+        rng = random.Random(self.map_seed + 7919 * segment)
+        return (rng.randint(3, 8),
+                self.cols // 2 if not segment else rng.randint(10, 18),
+                rng.randint(self.cols - 9, self.cols - 4))
+
     def build_row(self, y):
         self.walls.update(((0, y), (self.cols - 1, y)))
         h = -y
         rng = random.Random(self.map_seed ^ (y * 0x9E3779B97F4A7C15 & ((1 << 64) - 1)))
         center = self.cols // 2
         if h < FIRST_GATE:
-            # Spawn in a broad central clearing; fill the sides with cover.
+            # Give all four seats a central clearing and access to both flanks.
+            if y == 0 or h == FIRST_GATE - 1:
+                return
+            doors = self.gate_lanes(0)
             for x in range(1, self.cols - 1):
-                if abs(x - center) > 4 and rng.random() < .39:
+                if (abs(x - center) > 3
+                        and not any(abs(x - lane) <= 1 for lane in doors)
+                        and rng.random() < .36):
                     self.crates.add((x, y))
             return
 
         segment, row = divmod(h - FIRST_GATE, SEGMENT_ROWS)
-        layout_rng = random.Random(self.map_seed + 7919 * segment)
+        doors = self.gate_lanes(segment)
         if row == 0:
-            # A full-width blast gate: every usable gap begins sealed with a crate.
-            # Fixed central door and two broad flanks keep a route in every section.
-            doors = (4 + layout_rng.randrange(5), center, 21 + layout_rng.randrange(5))
+            # Every entrance starts sealed, with a blastable door in each lane.
             for x in range(1, self.cols - 1):
                 cell = (x, y)
-                if any(abs(x - door) <= 1 for door in doors) or x % 4:
+                if any(abs(x - door) <= 1 for door in doors) or rng.random() < .68:
                     self.crates.add(cell)
                 else:
                     self.walls.add(cell)
             self.gates.add(y)
             return
-        if row in (1, SEGMENT_ROWS - 1):
-            # Leave landings on both sides of each gate to turn and evade your blasts.
+        crossover = random.Random(self.map_seed ^ (segment + 3527)).choice((3, 4))
+        if row in (1, crossover, SEGMENT_ROWS - 1):
+            # Full-width landings and one variable crossover connect the routes.
             return
+
+        next_doors = self.gate_lanes(segment + 1)
+        bend = random.Random(self.map_seed ^ (segment + 8329))
+        turns = tuple(lane + bend.choice((-1, 0, 1)) for lane in next_doors)
+        clear = set()
+        for start, turn, end in zip(doors, turns, next_doors):
+            def lane(step):
+                if step <= crossover:
+                    return round(start + (turn - start) * (step - 1) / (crossover - 1))
+                return round(turn + (end - turn) * (step - crossover) / (SEGMENT_ROWS - 1 - crossover))
+
+            previous, current = lane(row - 1), lane(row)
+            clear.update(range(min(previous, current) - 1, max(previous, current) + 2))
         for x in range(1, self.cols - 1):
-            if abs(x - center) <= 1:
-                continue  # Guaranteed column reachable with one bomb per gate.
+            if x in clear:
+                continue
             roll = rng.random()
-            if row in (3, 5) and x % 4 == segment % 4 and roll < .58:
+            if roll < .15:
                 self.walls.add((x, y))
-            elif roll < .65:
+            elif roll < .64:
                 self.crates.add((x, y))
 
     def extend_map(self):
@@ -227,9 +275,17 @@ class RogueRun:
         for _ in range(substeps):
             old = player.pos
             x, y = player.x + dx / substeps, max(self.camera_top + .38, player.y + dy / substeps)
-            if self.body_clear(player, x, player.y):
+            if self.body_clear(player, x, player.y) or (
+                player.rogue_class == "pusher" and dx
+                and try_shove(self, player, (1 if dx > 0 else -1, 0), x, player.y)
+                and self.body_clear(player, x, player.y)
+            ):
                 player.x = x
-            if self.body_clear(player, player.x, y):
+            if self.body_clear(player, player.x, y) or (
+                player.rogue_class == "pusher" and dy
+                and try_shove(self, player, (0, 1 if dy > 0 else -1), player.x, y)
+                and self.body_clear(player, player.x, y)
+            ):
                 player.y = y
             if player.pos != old:
                 self.enter_tile(player)
@@ -239,9 +295,19 @@ class RogueRun:
 
     def place(self, player):
         if super().place(player):
-            self.bombs[-1].fuse = BOMB_FUSE
+            bomb = self.bombs[-1]
+            bomb.fuse = BOMB_FUSE
+            if not bomb.slow:
+                arm_class_bomb(self, player, bomb)
             return True
         return False
+
+    def bomb_slide_clear(self, cell):
+        return super().bomb_slide_clear(cell) and not any(e.hp and e.pos == cell for e in self.enemies)
+
+    def move_bombs(self, dt):
+        super().move_bombs(dt)
+        advance_class_bombs(self, dt)
 
     def spawn_enemy(self, kind, cell, *, summoned=False):
         hp = SPECS[kind][0]
@@ -253,7 +319,8 @@ class RogueRun:
         if summoned:
             speed_boost *= 1.6
         enemy = Enemy(kind, *cell, hp, hp, 2.4 if kind == "broodkeeper" else 1.0,
-                      speed_boost=speed_boost, summoned=summoned)
+                      speed_boost=speed_boost, summoned=summoned,
+                      camera_anchor=self.camera_top if kind == "broodkeeper" else None)
         self.enemies.append(enemy)
         return enemy
 
@@ -293,10 +360,17 @@ class RogueRun:
     def spawn_brood(self, boss):
         count = min(3, 2 + int(self.escalation / 5))
         x, y = boss.pos
-        cells = [(x + dx, y + dy) for dx in (-2, -1, 1, 2) for dy in (0, -1, -2, 1)
-                 if self.walkable((x + dx, y + dy)) and
-                 all(distance((x + dx, y + dy), p.pos) >= 2 for p in self.players if p.alive)
-                 and all(distance((x + dx, y + dy), e.pos) >= 1 for e in self.enemies if e.hp)]
+        cells = []
+        occupied = {enemy.pos for enemy in self.enemies if enemy.hp}
+        for dx in (-2, -1, 0, 1, 2):
+            for dy in (0, -1, -2, 1, 2):
+                cell = (x + dx, y + dy)
+                if (cell in occupied or cell == boss.pos or not self.walkable(cell)
+                        or not self.camera_top <= cell[1] < self.bottom
+                        or any(distance(cell, p.pos) < 2 for p in self.players if p.alive)):
+                    continue
+                if any(self.walkable((cell[0] + mx, cell[1] + my)) for mx, my in DIRECTIONS):
+                    cells.append(cell)
         self.rng.shuffle(cells)
         room = self.enemy_budget + 2 - len(self.enemies)
         for cell in cells[:max(0, min(count, room))]:
@@ -314,6 +388,11 @@ class RogueRun:
     def damage_player(self, p, damage):
         if not p.alive or p.invulnerable:
             return
+        if p.rogue_class == "knight" and p.shield_wait <= 0:
+            p.shield_wait = self.shield_recharge
+            p.invulnerable = 1.0
+            self.cue("charge", p.pos)
+            return
         p.hp = max(0, p.hp - damage)
         p.invulnerable = 1.0
         self.cue("hurt", p.pos)
@@ -323,7 +402,7 @@ class RogueRun:
     def touch_fire(self, player):
         # Both the initial blast and its lingering fire use this entry point.
         # Rockets aren't planted bombs, and enemies damage players separately.
-        if self.difficulty == "bomb_safe" and self.fire_planted.get(player.pos, True):
+        if self.difficulty == "easy" and self.fire_planted.get(player.pos, True):
             return
         super().touch_fire(player)
 
@@ -335,12 +414,55 @@ class RogueRun:
     def use_ability(self, p):
         return not self.finished and super().use_ability(p)
 
+    def special_enabled(self, item):
+        return self.sentry_enabled if item == "U" else item in self.enabled_specials
+
+    def add_special(self, player, item, amount):
+        if item not in ROGUE_SPECIALS or not self.special_enabled(item):
+            return False
+        previous = player.specials.get(item, 0)
+        if previous >= self.upgrade_cap:
+            return False
+        player.specials[item] = min(self.upgrade_cap, previous + amount)
+        return True
+
+    def use_special(self, player, item):
+        available = player.specials.get(item, 0)
+        if self.finished or not player.alive or not available or not self.special_enabled(item):
+            return False
+        if item == "U":
+            if not rogue_sentry.deploy(self, player):
+                return False
+            remaining = available - 1
+        else:
+            # Reuse the classic firing rules, then write the remaining charges
+            # back to this weapon's own stack. In this mode A/Space is always a bomb.
+            original = player.ability, player.charges
+            player.ability, player.charges = ROGUE_SPECIALS[item], available
+            try:
+                super().use_ability(player)
+                remaining = player.charges
+            finally:
+                player.ability, player.charges = original
+        if remaining == available:
+            return False
+        if remaining:
+            player.specials[item] = remaining
+        else:
+            player.specials.pop(item, None)
+        return True
+
     def collect_item(self, p):
-        # An upgrade that's maxed for you can still benefit a teammate.
         item = self.items.get(p.pos)
+        if item in ROGUE_SPECIALS:
+            if self.add_special(p, item, SPECIAL_CHARGES[item]):
+                del self.items[p.pos]
+                self.cue("pickup", p.pos)
+            return
+        # A capped perk stays available to teammates who can still benefit.
         if self.human_count > 1 and item in ("B", "F", "S"):
-            fields = {"B": ("capacity", MAX_LEVEL), "F": ("power", MAX_LEVEL),
-                      "S": ("speed", MAX_LEVEL - 1)}
+            fields = {"B": ("capacity", self.upgrade_cap), "F": ("power", self.upgrade_cap),
+                      "S": ("speed", self.upgrade_cap - 1)}
             field, limit = fields[item]
             if getattr(p, field) >= limit:
                 return
@@ -357,12 +479,13 @@ class RogueRun:
         choices = {"crawler": "FFBS", "skimmer": "FFBS", "warden": "FB", "broodkeeper": "F"}[enemy.kind]
         item = self.rng.choice(choices)
         dropped = [item]
+        weapon_drops = self.enabled_specials + ("U" if self.sentry_enabled else "")
         if enemy.kind == "broodkeeper":
-            dropped.extend(["B", "S", self.rng.choice(self.enabled_specials or "F")])
+            dropped.extend(["B", "S", "U" if self.sentry_enabled else self.rng.choice(weapon_drops or "F")])
         elif enemy.kind == "warden":
-            dropped.append(self.rng.choice(self.enabled_specials or "BS"))
-        elif enemy.kind == "skimmer" and self.enabled_specials and self.rng.random() < .38:
-            dropped.append(self.rng.choice(self.enabled_specials))
+            dropped.append(self.rng.choice(weapon_drops or "BS"))
+        elif enemy.kind == "skimmer" and weapon_drops and self.rng.random() < .38:
+            dropped.append(self.rng.choice(weapon_drops))
         for item in dropped:
             candidates = [(x + dx, y + dy) for dx in range(-2, 3) for dy in range(-2, 3)
                           if abs(dx) + abs(dy) <= 2 and self.walkable((x + dx, y + dy))
@@ -432,11 +555,9 @@ class RogueRun:
         return (), 0
 
     def enemy_walkable(self, enemy, cell):
-        # Robots fly or phase over boxes so sealed gates can't halt all incoming threats.
-        if not self.in_bounds(cell) or cell in self.walls:
-            return False
-        return (cell not in self.crates or enemy.kind in ("skimmer", "broodkeeper")
-                or enemy.summoned)
+        # Skimmers can fly over boxes; neither crawlers nor their faster brood can.
+        return (self.in_bounds(cell) and cell not in self.walls
+                and (cell not in self.crates or enemy.kind == "skimmer"))
 
     def route(self, enemy, targets):
         # Breadth-first search through floor tiles; only plan at intersections.
@@ -486,6 +607,17 @@ class RogueRun:
             enemy.x += enemy.facing[0] * speed * dt
             enemy.y += enemy.facing[1] * speed * dt
 
+    def hover_broodmother(self, enemy, dt):
+        # The boss is airborne: follow the upper camera edge, never chase a pilot
+        # through the map. Slide into view before hovering at a fixed screen depth.
+        anchor = enemy.camera_anchor if enemy.camera_anchor is not None else self.camera_top
+        enemy.y += self.camera_top - anchor
+        enemy.camera_anchor = self.camera_top
+        target_y = self.camera_top + BROODMOTHER_HOVER
+        enemy.y = min(target_y, enemy.y + 2.4 * dt)
+        enemy.target = None
+        enemy.facing = (0, 1)
+
     def update_enemies(self, dt):
         self.enemy_pulses = [(cells, t - dt) for cells, t in self.enemy_pulses if t > dt]
         for enemy in self.enemies[:]:
@@ -502,15 +634,15 @@ class RogueRun:
             players = [p for p in self.players if p.alive]
             if not players:
                 break
-            if enemy.kind == "broodkeeper" and enemy.summoning > 0:
-                enemy.summoning = max(0, enemy.summoning - dt)
-                if not enemy.summoning:
-                    self.spawn_brood(enemy)
-            elif (enemy.kind == "broodkeeper" and not enemy.cooldown
-                  and enemy.y > self.camera_top + .8
-                  and any(distance(enemy.pos, p.pos) < 11 for p in players)):
-                enemy.summoning = .90
-                self.cue("charge", enemy.pos)
+            if enemy.kind == "broodkeeper":
+                self.hover_broodmother(enemy, dt)
+                if enemy.summoning > 0:
+                    enemy.summoning = max(0, enemy.summoning - dt)
+                    if not enemy.summoning:
+                        self.spawn_brood(enemy)
+                elif not enemy.cooldown and enemy.y > self.camera_top + .8:
+                    enemy.summoning = .90
+                    self.cue("charge", enemy.pos)
             elif enemy.windup > 0:
                 enemy.windup -= dt
                 if enemy.windup <= 0:
@@ -557,6 +689,7 @@ class RogueRun:
         self.extend_map()
         for p in alive:
             p.invulnerable = max(0, p.invulnerable - dt)
+            p.shield_wait = max(0, p.shield_wait - dt)
             if p.y + .60 >= self.bottom:
                 p.alive = False
                 p.hp = 0
@@ -573,4 +706,5 @@ class RogueRun:
         self.height = max(self.height, max((-p.y for p in self.players if p.alive), default=0))
         self.spawn_wave(dt)
         self.update_enemies(dt)
+        rogue_sentry.update_sentries(self, dt)
         self.check_round_end()

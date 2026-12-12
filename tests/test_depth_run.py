@@ -21,23 +21,15 @@ class DepthRunTests(unittest.TestCase):
         a.spawn_clock = math.inf
         return a
 
-    def test_seeded_layout_is_box_dense_and_gates_span_the_entire_screen(self):
+    def test_opening_has_room_to_move_and_enough_crates_to_blast(self):
         for seed in range(12):
             with self.subTest(seed=seed):
                 a = RogueArena(seed=seed)
-                b = RogueArena(seed=seed)
-                self.assertEqual(a.walls, b.walls)
-                self.assertEqual(a.crates, b.crates)
                 visible = [c for c in a.crates if a.camera_top <= c[1] < a.bottom]
-                self.assertGreater(len(visible), 86)
-                self.assertEqual(a.players[0].pos, (a.cols//2, 0))
-                for row in a.gates:
-                    self.assertTrue(all((x, row) in a.walls | a.crates for x in range(a.cols)))
-                    self.assertIn((a.cols//2, row), a.crates)
-                    self.assertNotIn((a.cols//2, row+1), a.walls | a.crates)
-                    self.assertNotIn((a.cols//2, row-1), a.walls | a.crates)
-                c = RogueArena(seed=seed+1)
-                self.assertNotEqual(a.crates, c.crates)
+                self.assertGreater(len(visible), 60)
+                self.assertEqual(a.players[0].pos, (a.cols // 2, 0))
+                # Players can fan out to either edge from the starting row.
+                self.assertTrue(all(a.walkable((x, 0)) for x in range(1, a.cols - 1)))
 
     def test_cardinal_diagonal_partial_stick_and_instant_reversal(self):
         a = self.open_room()

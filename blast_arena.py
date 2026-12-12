@@ -2,7 +2,7 @@
 import math
 import random
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import pygame as pg
 
@@ -32,8 +32,8 @@ NPC_PROFILES = {
 }
 NPC_DIFFICULTIES = tuple(NPC_PROFILES)
 HARD_REACTION_TIME = 0.24
-PAD_ACTIONS = ("bomb", "pause", "laser", "rocket", "portal", "fullscreen", "audio")
-PAD_BUTTONS = (0, 7, 1, 2, 5, 6, 3)
+PAD_ACTIONS = ("bomb", "pause", "laser", "rocket", "portal", "fullscreen", "audio", "sentry")
+PAD_BUTTONS = (0, 7, 1, 2, 5, 6, 3, 4)
 STANDARD_PAD_BUTTONS = {
     pg.CONTROLLER_BUTTON_A: "bomb",
     pg.CONTROLLER_BUTTON_START: "pause",
@@ -42,6 +42,7 @@ STANDARD_PAD_BUTTONS = {
     pg.CONTROLLER_BUTTON_RIGHTSHOULDER: "portal",
     pg.CONTROLLER_BUTTON_BACK: "fullscreen",
     pg.CONTROLLER_BUTTON_Y: "audio",
+    pg.CONTROLLER_BUTTON_LEFTSHOULDER: "sentry",
 }
 SETUP_BUTTON = pg.Rect(CX - 160, 505, 320, 56)
 START_BUTTON = pg.Rect(CX - 160, 580, 320, 56)
@@ -57,6 +58,8 @@ MENU_KEYS = {
     pg.K_UP: (0, -1), pg.K_w: (0, -1), pg.K_DOWN: (0, 1), pg.K_s: (0, 1),
 }
 WEAPON_ABILITIES = {"L": "laser", "R": "rocket", "T": "slow bomb"}
+ROGUE_WEAPON_KEYS = {pg.K_q: "L", pg.K_r: "R", pg.K_e: "T", pg.K_f: "U"}
+ROGUE_PAD_ACTIONS = {"laser": "L", "rocket": "R", "portal": "T", "sentry": "U"}
 PICKUP_LABELS = {
     "B": "Extra bomb", "F": "Longer blast", "S": "Speed boost",
     "L": "Laser pistol", "R": "Rocket launcher", "T": "Slow bomb", "P": "Push",
@@ -131,6 +134,10 @@ class Player:
     hp: int = 3
     invulnerable: float = 0.0
     moving: bool = False
+    max_hp: int = 3
+    rogue_class: str = "classic"
+    shield_wait: float = 0.0
+    specials: dict = field(default_factory=dict)
 
     @property
     def pos(self):
@@ -171,6 +178,7 @@ class Arena:
     cols, rows = COLS, ROWS
     is_rogue = False
     burn_pickups = True
+    upgrade_cap = MAX_LEVEL
 
     def __init__(self, humans=1, seed=None, map_type="normal", *,
                  weapons=True, slow_bombs=True, npc_difficulty="medium", drop_rules=None, sound=None):
@@ -568,11 +576,11 @@ class Arena:
         if item == "P":
             p.can_push = True
         elif item == "B":
-            p.capacity = min(MAX_LEVEL, p.capacity + 1)
+            p.capacity = min(self.upgrade_cap, p.capacity + 1)
         elif item == "F":
-            p.power = min(MAX_LEVEL, p.power + 1)
+            p.power = min(self.upgrade_cap, p.power + 1)
         elif item == "S":
-            p.speed = min(MAX_LEVEL - 1, p.speed + 1)
+            p.speed = min(self.upgrade_cap - 1, p.speed + 1)
         elif item in WEAPON_ABILITIES and item in self.enabled_specials:
             p.ability = WEAPON_ABILITIES[item]
             p.charges = WEAPON_CHARGES
@@ -591,7 +599,7 @@ class Arena:
         slow = p.ability == "slow bomb"
         noticed = frozenset(q.number for q in self.players
                             if not q.human and self.rng.random() < 0.5) if slow else frozenset()
-        self.bombs.append(Bomb(p.pos, p.number, min(p.power, MAX_LEVEL), slow=slow, noticed_by=noticed))
+        self.bombs.append(Bomb(p.pos, p.number, min(p.power, self.upgrade_cap), slow=slow, noticed_by=noticed))
         self.cue("plant", p.pos)
         if slow:
             p.charges -= 1
@@ -678,7 +686,7 @@ class Arena:
         self.shoot(p, p.ability)
 
     def explode(self, pos, power, slow=False, owner=None, *, planted=True):
-        cells = {pos} if slow else self.rays(pos, min(power, MAX_LEVEL))
+        cells = {pos} if slow else self.rays(pos, min(power, self.upgrade_cap))
         self.cue("freeze" if slow else "blast", pos)
         if not slow:
             self.blast_visuals.append((pos, frozenset(cells), 0.65, planted))
@@ -1155,8 +1163,7 @@ class Arena:
                 else:
                     self.bot(p, dt)
 
-        for bomb in self.bombs:
-            self.slide_bomb(bomb, dt)
+        self.move_bombs(dt)
 
         self.update_rockets(dt, previous_positions)
 
@@ -1189,6 +1196,10 @@ class Arena:
                 self.touch_fire(p)
 
         self.check_round_end()
+
+    def move_bombs(self, dt):
+        for bomb in self.bombs:
+            self.slide_bomb(bomb, dt)
 
     def check_round_end(self):
         alive = [p for p in self.players if p.alive]
@@ -1361,7 +1372,9 @@ class Game:
         self.claims = [None] * 4
         self.map_type = "normal"
         self.mode = "versus"
-        self.rogue_difficulty = "standard"
+        self.rogue_difficulty = "normal"
+        self.rogue_classes = True
+        self.rogue_upgrade_cap = MAX_LEVEL
         self.weapons = True
         self.slow_bombs = True
         self.npc_difficulty = "medium"
@@ -1459,7 +1472,8 @@ class Game:
             if not seats:
                 self.claims[0] = "keyboard"  # Start solo without a separate join step.
                 seats = [0]
-            self.arena = RogueArena(seats=seats, difficulty=self.rogue_difficulty, **options)
+            self.arena = RogueArena(seats=seats, difficulty=self.rogue_difficulty,
+                                    classes_enabled=self.rogue_classes, upgrade_cap=self.rogue_upgrade_cap, **options)
         else:
             self.arena = Arena(len(seats), map_type=self.map_type, **options)
             for player, device in zip(self.arena.players, self.claims):
@@ -1483,7 +1497,8 @@ class Game:
                 else "Solo or co-op. Climb an endless scrolling arena.")
         drops = [
             ("weapons", "Weapons", ((True, "On"), (False, "Off")),
-             "Enables laser and rocket pickups."),
+             "Enables laser, rocket and Sentry pickups." if self.mode == "rogue"
+             else "Enables laser and rocket pickups."),
             ("slow_bombs", "Slow bombs", ((True, "On"), (False, "Off")),
              "Enables ice trap pickups."),
         ]
@@ -1491,7 +1506,12 @@ class Game:
             difficulty = ("rogue_difficulty", "Difficulty",
                           tuple((key, name) for key, (name, _) in ROGUE_DIFFICULTIES.items()),
                           ROGUE_DIFFICULTIES[self.rogue_difficulty][1])
-            return [mode, difficulty, *drops]
+            classes = ("rogue_classes", "Classes", ((True, "Random"), (False, "Off")),
+                       "Each pilot rolls a bomb style and perk." if self.rogue_classes
+                       else "Everyone uses the classic bomb.")
+            cap = ("rogue_upgrade_cap", "Upgrade cap", tuple((n, str(n)) for n in range(2, 11)),
+                   "Max bomb stock, blast, speed and special uses.")
+            return [mode, difficulty, classes, cap, *drops]
         return [
             ("map_type", "Map", tuple((key, name) for key, (name, _) in MAPS.items()),
              MAPS[self.map_type][1]),
@@ -1526,6 +1546,8 @@ class Game:
             self.setup_focus = 0
 
     def setup_row_rect(self, row):
+        if self.mode == "rogue":
+            return pg.Rect(CX - 330, 208 + row * 56, 660, 51)
         return pg.Rect(CX - (485 if self.weight_editor_open else 300),
                        221 + row * 69, 540 if self.weight_editor_open else 600, 62)
 
@@ -1783,7 +1805,8 @@ class Game:
                     player = next((p for p in self.arena.players if p.human), None)
                     if player:
                         self.debug_weapon(player, (pg.K_1, pg.K_2, pg.K_3, pg.K_4).index(key))
-                elif self.debug and not self.arena.finished and action == "rocket" and slot in self.claims:
+                elif (self.debug and not self.arena.is_rogue and not self.arena.finished
+                      and action == "rocket" and slot in self.claims):
                     player = self.arena.players[self.claims.index(slot)]
                     abilities = ("bomb", *WEAPON_ABILITIES.values())
                     for step in range(1, len(abilities)):
@@ -1802,6 +1825,11 @@ class Game:
                 elif key == pg.K_p or action == "pause":
                     self.state = "pause"
 
+                elif self.arena.is_rogue and key in ROGUE_WEAPON_KEYS and "keyboard" in self.claims:
+                    self.shoot(self.claims.index("keyboard"), ROGUE_WEAPON_KEYS[key])
+                elif (self.arena.is_rogue and action in ROGUE_PAD_ACTIONS and slot is not None
+                      and slot in self.claims):
+                    self.shoot(self.claims.index(slot), ROGUE_PAD_ACTIONS[action])
                 elif key == pg.K_SPACE and "keyboard" in self.claims:
                     self.shoot(self.claims.index("keyboard"))
                 elif action == "bomb" and slot is not None and slot in self.claims:
@@ -1831,6 +1859,11 @@ class Game:
         return directions
 
     def debug_weapon(self, player, index):
+        if self.arena.is_rogue:
+            if index:
+                return self.arena.add_special(player, WEAPON_ITEMS[index-1], WEAPON_CHARGES)
+            player.specials.clear()
+            return True
         if index and WEAPON_ITEMS[index - 1] not in self.arena.enabled_specials:
             return False
         player.ability = ("bomb", *WEAPON_ABILITIES.values())[index]
@@ -1838,12 +1871,15 @@ class Game:
         player.weapon_cooldown = 0
         return True
 
-    def shoot(self, player):
+    def shoot(self, player, special=None):
         p = self.arena.players[player]
         direction = self.directions().get(player, (0, 0))
         if direction != (0, 0):
             p.facing = aim_cardinal(direction)
-        self.arena.use_ability(p)
+        if special is not None:
+            self.arena.use_special(p, special)
+        else:
+            self.arena.use_ability(p)
 
     def update(self, dt):
         paused = self.state == "pause" or (self.state == "audio" and self.audio_return == "pause")
@@ -2062,8 +2098,10 @@ class Game:
             active = row == self.setup_focus
             self.panel(rect, (30, 56, 76) if active else (24, 34, 54),
                        COLORS[0] if active else (46, 63, 87))
-            self.text(title, rect.x + 22, rect.y + 13, 28, COLORS[0] if active else (219, 230, 246))
-            self.text(detail, rect.x + 22, rect.y + 39, 20, (169, 188, 208))
+            compact = self.mode == "rogue"
+            self.text(title, rect.x + 22, rect.y + (7 if compact else 13), 28,
+                      COLORS[0] if active else (219, 230, 246))
+            self.text(detail, rect.x + 22, rect.y + (30 if compact else 39), 20, (169, 188, 208))
             value = dict(choices)[getattr(self, field)]
             self.text(value, rect.right - (98 if self.weight_editor_open else 116), rect.y + 26, 28, center=True)
             self.text("<", rect.right - (170 if self.weight_editor_open else 195), rect.y + 26, 24, COLORS[0], True)
@@ -2072,10 +2110,8 @@ class Game:
         if self.weight_editor_open:
             self.draw_weight_editor()
         if self.mode == "rogue":
-            self.text("Blast through the crate gates. Keep climbing.", CX, 515, 24,
-                      (169, 188, 208), True)
-            self.text("Enemies arrive from above. The bottom edge is lethal.", CX, 541, 24,
-                      (169, 188, 208), True)
+            self.text("Blast the crate gates. Watch above for enemies and stay ahead of the bottom edge.",
+                      CX, 559, 20, (169, 188, 208), True)
 
         self.panel(BACK_BUTTON)
         self.draw_hints(BACK_BUTTON.centery, ("B", "Back"), center=BACK_BUTTON.centerx)
@@ -2213,6 +2249,10 @@ class Game:
                     x, y = center[0] - cross * dy, center[1] + cross * dx
                     pg.draw.line(self.canvas, trail, (x - 16 * dx, y - 16 * dy),
                                  (x - length * dx, y - length * dy), 2)
+            motion = getattr(b, "rogue_motion", None) if a.is_rogue else None
+            if motion in ("throw", "seek"):
+                rogue_art.class_bomb_mark(self.canvas, center, motion,
+                                          getattr(b, "rogue_direction", (0, 0)), phase)
             art.bomb(self.canvas, center, COLORS[b.owner], b.fuse, b.slow, slow_age=b.age)
 
         for (x, y), t in a.slow_blast.items():
@@ -2242,6 +2282,16 @@ class Game:
             )
             pg.draw.circle(self.canvas, (255, 226, 168), (cx, cy), 6)
 
+        if a.is_rogue:
+            for sentry in a.sentries:
+                x, y = sentry.pos
+                center = round(ox + (x + .5)*TILE), round(oy + (y + .5)*TILE)
+                rogue_art.draw_sentry(self.canvas, center, sentry.life, phase, facing=sentry.facing,
+                                      owner_color=COLORS[sentry.owner])
+            for shot in a.sentry_shots:
+                center = round(ox + (shot.x + .5)*TILE), round(oy + (shot.y + .5)*TILE)
+                rogue_art.sentry_pulse(self.canvas, center, shot.vx, shot.vy)
+
         for p in a.players:
             if not p.alive or (a.is_rogue and p.invulnerable > 0 and pg.time.get_ticks() // 90 % 2):
                 continue
@@ -2256,6 +2306,8 @@ class Game:
             frame = (pg.time.get_ticks() // 130) % 2 if moving else 0
             sprite = art.pilot(COLORS[p.number], p.facing, frame, 2)
             self.canvas.blit(sprite, sprite.get_rect(center=(cx, cy)))
+            if a.is_rogue and p.rogue_class == "knight" and p.shield_wait <= 0:
+                rogue_art.shield_mark(self.canvas, (cx, cy))
             if p.portal_charge and p.portal_charging[0] == p.pos:
                 meter = pg.Rect(cx - 16, cy - 22, 32, 5)
                 pg.draw.rect(self.canvas, (10, 16, 25), meter, border_radius=2)
@@ -2297,8 +2349,9 @@ class Game:
 
         self.text("DEPTH RUN", ox, 16, 36, (228, 245, 255))
         self.text(f"{int(a.height):04d} m", ox + 196, 24, 28, accent)
-        if a.difficulty == "bomb_safe":
-            self.text("BOMB SAFE", ox + 294, 28, 20, (119, 239, 177))
+        difficulty = ROGUE_DIFFICULTIES[a.difficulty][0].upper()
+        self.text(difficulty, ox + 285, 28, 20,
+                  (119, 239, 177) if a.difficulty == "easy" else (169, 188, 208))
         near_edge = any(a.bottom - p.y < 2 for p in a.players if p.alive)
         goal = "TRAILING EDGE! MOVE UP" if near_edge else "BLAST THE GATES. CLIMB."
         self.text(f"THREAT {a.threat}    /    {goal}",
@@ -2307,19 +2360,37 @@ class Game:
         for p in a.players:
             if not p.human:
                 continue
-            x = ox + 383 + 197 * p.number
-            self.panel((x, 14, 182, 58), border=COLORS[p.number] if p.alive else (63, 71, 83))
-            self.text(f"P{p.number + 1}", x + 12, 22, 24, COLORS[p.number])
-            for i in range(3):
-                color = (245, 116, 144) if i < p.hp else (72, 62, 83)
-                pg.draw.rect(self.canvas, color, (x+48+i*14, 26, 9, 8), border_radius=4)
-            self.text(f"FIRE {p.power}   BOMBS {p.capacity}   SPD {p.speed+1}" if p.alive else "OUT",
-                      x + 12, 49, 20, (169, 188, 208))
-            if p.alive and p.ability != "bomb":
-                item = next(k for k, v in WEAPON_ABILITIES.items() if v == p.ability)
-                icon = art.pickup_icon(item, 23)
-                self.canvas.blit(icon, icon.get_rect(center=(x + 146, 29)))
-                self.text(p.charges, x + 166, 29, 20, center=True)
+            x = ox + 360 + 202 * p.number
+            suit = p.rogue_class.upper()
+            self.panel((x, 8, 193, 72), border=COLORS[p.number] if p.alive else (63, 71, 83))
+            self.text(f"P{p.number + 1}  {suit}", x + 10, 15, 20, COLORS[p.number])
+            rogue_art.health_pips(self.canvas, (x + 151, 22), p.hp if p.alive else 0,
+                                  p.max_hp, 59)
+            if not p.alive:
+                self.text("OUT", x + 10, 36, 24, (169, 188, 208))
+                continue
+
+            for i, (item, value) in enumerate((("F", p.power), ("B", p.capacity), ("S", p.speed + 1))):
+                offset = x + 19 + i*34
+                icon = art.pickup_icon(item, 16)
+                self.canvas.blit(icon, icon.get_rect(center=(offset, 40)))
+                self.text(value, offset + 13, 40, 20, (169, 188, 208), True)
+            if suit == "KNIGHT":
+                ready = p.shield_wait <= 0
+                ink = (111, 235, 206) if ready else (169, 188, 208)
+                rogue_art.shield_icon(self.canvas, (x + 118, 40), ink)
+                self.text("READY" if ready else f"{p.shield_wait:.1f}s", x + 153, 40, 20, ink, True)
+
+            for i, item in enumerate(("L", "R", "T", "U")):
+                icon = art.pickup_icon(item, 19)
+                n = p.specials.get(item, 0)
+                if n == 0:
+                    icon = icon.copy()
+                    icon.set_alpha(91)
+                offset = x + 20 + i*45
+                self.canvas.blit(icon, icon.get_rect(center=(offset, 64)))
+                self.text(n, offset + 18, 64, 20,
+                          art.PICKUP_COLORS[item] if n else (115, 131, 151), True)
 
         clip = pg.Rect(ox, OY, a.cols * TILE, a.rows * TILE)
         self.canvas.set_clip(clip)
@@ -2348,8 +2419,13 @@ class Game:
                 continue
             frame = (ticks // 120) % 4
             rogue_art.draw_enemy(self.canvas, enemy, position, frame)
+        for p in a.players:
+            if p.alive:
+                x, y = center((p.x, p.y), oy)
+                rogue_art.health_pips(self.canvas, (x, y - 23), p.hp, p.max_hp, 31)
+
         if a.age < 2.8 or a.boss_banner:
-            label = "BROODKEEPER APPROACHING" if a.boss_banner else "KEEP CLIMBING"
+            label = "BROODMOTHER APPROACHING" if a.boss_banner else "KEEP CLIMBING"
             tag = pg.Rect(CX-140, OY+10, 280, 35)
             color = rogue_art.ENEMY_COLORS["broodkeeper"] if a.boss_banner else accent
             self.panel(tag, border=color)
@@ -2359,11 +2435,9 @@ class Game:
         self.canvas.set_clip(None)
         pg.draw.rect(self.canvas, accent, clip.inflate(4, 4), 2, border_radius=5)
         pg.draw.line(self.canvas, (240, 105, 121), (clip.x, clip.bottom), (clip.right, clip.bottom), 2)
-        self.text("SPACE / A  Use ability       P / MENU  Pause       F11  Fullscreen", ox, 698, 20, (169, 188, 208))
-        for index, name in enumerate(("crawler", "skimmer", "warden", "broodkeeper")):
-            x = 795 + index * 105
-            pg.draw.circle(self.canvas, rogue_art.ENEMY_COLORS[name], (x-10, 705), 4)
-            self.text(name.title(), x, 698, 20, (169, 188, 208))
+        self.draw_hints(704, ("A", "Space", "Class bomb"), ("B", "Q", "Laser"),
+                        ("X", "R", "Rocket"), ("RB", "E", "Ice"), ("LB", "F", "Sentry"),
+                        ("Menu", "P", "Pause"), ("F11", "Fullscreen"))
 
     def draw_crate_drops(self):
         self.panel((884, 538, 232, 150))

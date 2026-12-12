@@ -268,6 +268,7 @@ PICKUP_COLORS = {
     "R": (159, 231, 122),
     "T": ICE,
     "P": (106, 236, 177),
+    "U": (255, 192, 106),
 }
 
 
@@ -326,6 +327,15 @@ def pickup_icon(kind, size):
         pg.draw.lines(art, AMBER, False, [(37, 35), (43, 26), (50, 25)], 3)
         pg.draw.polygon(art, white, [(55, 45), (65, 45), (65, 38), (80, 51),
                                     (65, 64), (65, 57), (55, 57)])
+    elif kind == "U":
+        # A compact sentry with a central lens and three little pedestals.
+        for toe in ((27, 71), (48, 74), (69, 71)):
+            pg.draw.line(art, accent, (48, 55), toe, 7)
+        pg.draw.rect(art, accent, (29, 29, 38, 34), border_radius=10)
+        pg.draw.rect(art, glass, (34, 34, 28, 24), border_radius=8)
+        pg.draw.circle(art, white, (48, 45), 7)
+        pg.draw.line(art, white, (22, 45), (29, 45), 5)
+        pg.draw.line(art, white, (67, 45), (74, 45), 5)
     elif kind == "L":
         pg.draw.polygon(art, (111, 69, 167), [(34, 45), (48, 45), (43, 68), (30, 68)])
         pg.draw.rect(art, accent, (24, 33, 45, 17), border_radius=5)
