@@ -29,21 +29,25 @@ class DifficultyClassTests(unittest.TestCase):
         self.assertGreater(normal.camera_top, hard.camera_top)
         self.assertAlmostEqual(hard.camera_top, -7.56)
 
-    def test_random_classes_include_all_four_and_only_joined_players_get_one(self):
-        a = self.safe_arena(seats=(0, 1, 2, 3), classes_enabled=True)
-        self.assertEqual({p.rogue_class for p in a.players}, set(ROGUE_CLASSES))
+    def test_random_rolls_independently_per_seat_and_covers_all_five_classes(self):
+        rolls = [tuple(p.rogue_class for p in RogueArena(
+            seats=(0, 1, 2, 3), classes_enabled=True, seed=i).players) for i in range(60)]
+        self.assertEqual(set().union(*map(set, rolls)), set(ROGUE_CLASSES))
+        self.assertTrue(any(len(set(row)) < len(row) for row in rolls))
+        self.assertTrue(any(len(set(row)) == len(row) for row in rolls))
         solo = self.safe_arena(seats=(2,), classes_enabled=True)
         self.assertIn(solo.players[2].rogue_class, ROGUE_CLASSES)
         self.assertTrue(all(p.rogue_class == "classic" for p in solo.players if not p.alive))
+        selected = self.safe_arena(seats=(0, 2, 3), class_choices={0: "melee", 2: "classic", 3: "random"})
+        self.assertEqual([p.rogue_class for p in selected.players[:3]], ["melee", "classic", "classic"])
+        self.assertIn(selected.players[3].rogue_class, ROGUE_CLASSES)
         classic = self.safe_arena(seats=(0, 1, 2, 3))
         self.assertEqual({p.rogue_class for p in classic.players}, {"classic"})
-        rolls = {RogueArena(classes_enabled=True, seed=i).players[0].rogue_class for i in range(20)}
-        self.assertEqual(rolls, set(ROGUE_CLASSES))
 
     def test_knight_has_five_hearts_and_one_hit_shield_with_difficulty_recharge(self):
         for difficulty in ("easy", "normal", "hard"):
             with self.subTest(difficulty=difficulty):
-                a = self.safe_arena(seats=(0, 1, 2, 3), difficulty=difficulty, classes_enabled=True)
+                a = self.safe_arena(seats=(0, 1, 2, 3), difficulty=difficulty, class_choices={0: "knight"})
                 p = next(p for p in a.players if p.rogue_class == "knight")
                 self.assertEqual((p.hp, p.max_hp), (5, 5))
                 a.damage_player(p, 2)
@@ -115,15 +119,15 @@ class DifficultyClassTests(unittest.TestCase):
         a.crates.add(blocker)
         for _ in range(20):
             update_sentries(a, .05)
-        self.assertNotIn("shoot", cues)
+        self.assertNotIn("sentry", cues)
         a.crates.remove(blocker)
         for _ in range(19):
             update_sentries(a, .05)
-        self.assertEqual(cues.count("shoot"), 1)
+        self.assertEqual(cues.count("sentry"), 1)
         self.assertEqual(enemy.hp, 3)
         for _ in range(20):
             update_sentries(a, .05)
-        self.assertEqual(cues.count("shoot"), 2)
+        self.assertEqual(cues.count("sentry"), 2)
         self.assertEqual(enemy.hp, 2)
         self.assertEqual((p.hp, q.hp), (3, 3))
 

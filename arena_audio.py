@@ -24,13 +24,16 @@ DURATIONS = {
     "enemy_down": 0.32, "descend": 0.64, "portal": 0.38, "shoot": 0.21,
     "click": 0.085, "charge": 0.34, "victory": 0.85, "defeat": 0.60,
     "kick": 0.24, "freeze": 0.44, "fuse": 0.11, "enemy_spawn": 0.29,
-    "boss_spawn": 0.74, "summon": 0.51,
+    "boss_spawn": 0.74, "summon": 0.51, "fizzle": 0.29, "sentry": 0.22,
+    "super_charge": 0.79, "super": 0.81, "super_pickup": 0.46,
 }
-PRIORITY = {"hurt", "pickup", "descend", "victory", "defeat", "boss_spawn"}
+PRIORITY = {"hurt", "pickup", "descend", "victory", "defeat", "boss_spawn",
+            "super_charge", "super", "super_pickup"}
 MIN_INTERVAL = {
     "blast": 0.075, "shoot": 0.085, "hurt": 0.070, "enemy_down": 0.060,
     "plant": 0.058, "pickup": 0.059, "fuse": 0.089, "charge": 0.055,
-    "enemy_spawn": 0.105, "summon": 0.125,
+    "enemy_spawn": 0.105, "summon": 0.125, "fizzle": 0.07, "sentry": 0.08,
+    "super_charge": 0.22, "super": 0.22, "super_pickup": 0.10,
 }
 ROGUE_EFFECTS = {"blast", "plant", "pickup", "charge", "enemy_down"}
 ROGUE_DURATIONS = {"blast": 0.58, "plant": 0.21, "pickup": 0.36, "charge": 0.39, "enemy_down": 0.32}
@@ -57,6 +60,11 @@ def _effect(name, variant=0, rogue=False):
             amp = (0.70 * sin(phase) + 0.18 * sin(phase * 2.01) + 1.22 * rumble) * exp(-8.1 * t)
             amp += (0.28 * (noise - low) + 0.43 * low) * exp(-38 * t)
             amp += 0.22 * sin(tau * (166 * t - 91 * t * t)) * exp(-14 * t)
+            if t > 0.024:
+                # A midrange pop survives on small speakers; the airy tail stays below the music.
+                age = t - 0.024
+                amp += (0.25 * sin(tau * (330 * age - 240 * age * age)) + 0.32 * low) * exp(-30 * age)
+                amp += 0.13 * (noise - low) * exp(-15 * age)
         elif name == "plant" and rogue:
             f = 122 + 166 * exp(-40 * t)
             amp = (0.57 * sin(phase) + 0.24 * low) * exp(-27 * t)
@@ -67,7 +75,10 @@ def _effect(name, variant=0, rogue=False):
             f = 587.33 if t < 0.075 else (880 if t < 0.15 else 1174.66)
             age = t - (0.15 if t >= 0.15 else (0.075 if t >= 0.075 else 0))
             amp = (0.48 * sin(phase) + 0.12 * sin(phase * 2.005)) * exp(-15 * age)
-            amp += 0.09 * sin(tau * 587.33 * t) * (1 - exp(-27 * t)) * exp(-9 * t)
+            amp += 0.12 * sin(tau * 587.33 * t) * (1 - exp(-27 * t)) * exp(-9 * t)
+            if t > 0.136:
+                age = t - 0.136
+                amp += (0.16 * sin(tau * 1468 * age) + 0.07 * sin(tau * 1975 * age)) * exp(-21 * age)
         elif name == "charge" and rogue:
             f = 235 + 198 * (t / duration) ** 1.5
             rev = 0.78 + 0.22 * sin(tau * (12 * t + 21 * t * t))
@@ -77,6 +88,38 @@ def _effect(name, variant=0, rogue=False):
             f = 77 + 107 * exp(-21 * t)
             amp = (0.45 * sin(phase) + 0.17 * sin(phase * 2) + 0.32 * low) * exp(-13 * t)
             amp += 0.33 * sin(tau * (436 * t - 509 * t * t)) * exp(-13 * t)
+        elif name == "fizzle":
+            f = 230 + 177 * exp(-14 * t)
+            amp = (0.27 * sin(phase + .34 * sin(2 * phase)) + .61 * low) * exp(-13 * t)
+            amp += .16 * (noise - low) * exp(-22 * t)
+        elif name == "sentry":
+            f = 297 + 696 * exp(-37 * t)
+            amp = (0.31 * sin(phase + .40 * sin(phase * 2)) + .18 * sin(phase * 1.497)) * exp(-21 * t)
+            amp += .16 * (noise - low) * exp(-38 * t)
+        elif name == "super_pickup":
+            offset, f = ((0, 293.66) if t < .068 else (.068, 739.99) if t < .140
+                         else (.140, 880) if t < .211 else (.211, 1174.66))
+            age = t - offset
+            amp = (.47 * sin(phase) + .13 * sin(phase * 2.013)) * exp(-16 * age)
+            if t > .202:
+                tail = t - .202
+                amp += (.17 * sin(tau * (587.33 * tail)) + .11 * sin(tau * (880 * tail))) * exp(-12 * tail)
+        elif name == "super_charge":
+            progress = t / duration
+            f = 116 + 230 * progress ** 1.47
+            motor = .68 + .32 * sin(tau * (6 * t + 15 * t * t))
+            amp = (0.36 * sin(phase) + 0.20 * sin(phase * 1.498)
+                   + .088 * sin(phase * 2.003) + .27 * low) * motor
+            amp *= min(1.0, t * 7) * (0.45 + .55 * progress)
+        elif name == "super":
+            f = 47 + 199 * exp(-14 * t)
+            amp = (.66 * sin(phase) + .26 * sin(phase * 2.04) + .94 * rumble) * exp(-6 * t)
+            amp += (.37 * (noise - low) + .54 * low) * exp(-27 * t)
+            if t > .092:
+                age = t - .092
+                impact = .32 * sin(tau * (145 * age - 57 * age * age))
+                resonance = .20 * sin(tau * 218 * age) + .11 * sin(tau * 293 * age)
+                amp += (impact + resonance) * min(1.0, age * 45) * exp(-6.3 * age)
         elif name == "fuse":
             f = 710 + 295 * exp(-65 * t)
             amp = (0.30 * sin(phase) + 0.11 * sin(phase * 1.52) + 0.15 * low) * exp(-45 * t)

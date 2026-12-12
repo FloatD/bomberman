@@ -5,18 +5,26 @@ import math
 import random
 
 import rogue_sentry
-from rogue_class_abilities import advance_class_bombs, arm_class_bomb, try_shove
+from rogue_class_abilities import (
+    CLASS_WAIT, KNIGHT_SUPER_RADIUS, NECRO_RADIUS, SUPER_HOLD, SUPER_WAIT,
+    advance_class_bombs, arm_class_bomb, offset, shove_line,
+)
+from rogue_fx import RogueFX
 
 ROGUE_COLS, ROGUE_ROWS = 29, 15
 MAX_LEVEL = 5
 ROGUE_DIFFICULTIES = {
     "easy": ("Easy", "Slowest scroll; planted bomb blasts don't hurt."),
-    "normal": ("Normal", "Slower scroll; your own bombs can hurt you."),
+    "normal": ("Normal", "Moderate scroll; planted bomb blasts don't hurt."),
     "hard": ("Hard", "Original scroll speed and self-damage."),
 }
 SCROLL_MULTIPLIERS = {"easy": .62, "normal": .80, "hard": 1.0}
 SHIELD_RECHARGE = {"easy": 4.0, "normal": 6.0, "hard": 9.0}
-ROGUE_CLASSES = ("knight", "ranged", "seeker", "pusher")
+ROGUE_CLASSES = ("knight", "ranged", "necromancer", "pusher", "melee")
+SUPER_ITEM = "Z"
+CLASS_COLORS = {"classic": (217, 239, 255), "knight": (115, 245, 220),
+                "ranged": (255, 170, 99), "necromancer": (191, 131, 255),
+                "pusher": (138, 225, 135), "melee": (255, 122, 160)}
 ROGUE_SPECIALS = {"L": "laser", "R": "rocket", "T": "slow bomb", "U": "sentry"}
 SPECIAL_CHARGES = {"L": 2, "R": 2, "T": 2, "U": 1}
 SEGMENT_ROWS = 7
@@ -88,16 +96,19 @@ class RogueRun:
     is_rogue = True
 
     def __init__(self, *, seats=(0,), seed=None, difficulty="normal",
-                 classes_enabled=False, upgrade_cap=MAX_LEVEL, **options):
+                 classes_enabled=False, class_choices=None, upgrade_cap=MAX_LEVEL, **options):
         if difficulty not in ROGUE_DIFFICULTIES:
             raise ValueError(f"Unknown Depth Run difficulty: {difficulty}")
         if type(upgrade_cap) is not int or not 2 <= upgrade_cap <= 10:
             raise ValueError("Depth Run upgrade cap must be between 2 and 10.")
         self.difficulty = difficulty
-        self.classes_enabled = classes_enabled
+        self.classes_enabled = classes_enabled or bool(class_choices)
         self.upgrade_cap = upgrade_cap
         self.shield_recharge = SHIELD_RECHARGE[difficulty]
         self.sentry_enabled = options.get("weapons", True)
+        self.fx = RogueFX()
+        self.ring_blasts = []
+        self.nonlethal_fire = set()
         self.sentries = []
         self.sentry_shots = []
         self.map_seed = random.Random(seed).getrandbits(64)
@@ -119,13 +130,18 @@ class RogueRun:
             raise ValueError("Depth Run needs one to four player seats.")
         super().__init__(humans=len(self.seats), seed=seed, map_type="depth", **options)
         center = self.cols // 2
-        class_rolls = dict(zip(sorted(self.seats), self.rng.sample(ROGUE_CLASSES, len(self.seats)))) if classes_enabled else {}
         for p in self.players:
             p.alive = p.human = p.number in self.seats
             p.x = float(center if self.human_count == 1 else center + p.number - 1.5)
             p.y = 0.0
             p.facing = (0, -1)
-            p.rogue_class = class_rolls.get(p.number, "classic")
+            choice = (class_choices or {}).get(p.number, "random" if classes_enabled else "classic")
+            if choice not in ("random", "classic", *ROGUE_CLASSES):
+                raise ValueError(f"Unknown Depth Run class: {choice}")
+            if p.alive:
+                p.rogue_class = self.rng.choice(ROGUE_CLASSES) if choice == "random" else choice
+            if p.rogue_class == "necromancer":
+                p.power = 1
             if p.rogue_class == "knight":
                 p.max_hp = p.hp = 5
             p.can_push = p.rogue_class == "pusher"
@@ -260,6 +276,18 @@ class RogueRun:
                        and not circle_overlaps_tile(player.x, player.y, bomb.pos)
                        for bomb in self.bombs)
 
+    def contact_shove(self, player, direction, x, y):
+        # Preserve the Pusher's movement interaction; tapping X can shove
+        # deliberately without walking into the line. Both share the cooldown.
+        if (player.rogue_class != "pusher" or player.class_wait > 0
+                or direction != player.facing):
+            return False
+        target = offset(player.pos, direction)
+        if not circle_overlaps_tile(x, y, target) or not shove_line(self, player):
+            return False
+        player.class_wait = CLASS_WAIT["pusher"]
+        return self.body_clear(player, x, y)
+
     def move(self, player, direction, dt):
         start = (player.x, player.y)
         player.moving = False
@@ -276,16 +304,10 @@ class RogueRun:
             old = player.pos
             x, y = player.x + dx / substeps, max(self.camera_top + .38, player.y + dy / substeps)
             if self.body_clear(player, x, player.y) or (
-                player.rogue_class == "pusher" and dx
-                and try_shove(self, player, (1 if dx > 0 else -1, 0), x, player.y)
-                and self.body_clear(player, x, player.y)
-            ):
+                    dx and self.contact_shove(player, (1 if dx > 0 else -1, 0), x, player.y)):
                 player.x = x
             if self.body_clear(player, player.x, y) or (
-                player.rogue_class == "pusher" and dy
-                and try_shove(self, player, (0, 1 if dy > 0 else -1), player.x, y)
-                and self.body_clear(player, player.x, y)
-            ):
+                    dy and self.contact_shove(player, (0, 1 if dy > 0 else -1), player.x, y)):
                 player.y = y
             if player.pos != old:
                 self.enter_tile(player)
@@ -298,7 +320,8 @@ class RogueRun:
             bomb = self.bombs[-1]
             bomb.fuse = BOMB_FUSE
             if not bomb.slow:
-                arm_class_bomb(self, player, bomb)
+                if player.rogue_class == "necromancer":
+                    bomb.rogue_radius = NECRO_RADIUS
             return True
         return False
 
@@ -402,7 +425,9 @@ class RogueRun:
     def touch_fire(self, player):
         # Both the initial blast and its lingering fire use this entry point.
         # Rockets aren't planted bombs, and enemies damage players separately.
-        if self.difficulty == "easy" and self.fire_planted.get(player.pos, True):
+        if player.pos in self.nonlethal_fire:
+            return
+        if self.difficulty != "hard" and self.fire_planted.get(player.pos, True):
             return
         super().touch_fire(player)
 
@@ -413,6 +438,76 @@ class RogueRun:
 
     def use_ability(self, p):
         return not self.finished and super().use_ability(p)
+
+    def cue(self, name, cell):
+        super().cue(name, cell)
+        kind = {"blast": "blast", "pickup": "pickup", "fizzle": "fizzle", "hurt": "hit",
+                "enemy_down": "hit", "kick": "hit", "sentry": "sentry"}.get(name)
+        if kind:
+            self.fx.emit(kind, cell)
+
+    def start_class_action(self, player):
+        if self.finished or not player.alive or player.action_hold is not None:
+            return False
+        if not player.super_ready:
+            return self.class_action(player)
+        player.action_hold = 0.
+        return True
+
+    def stop_class_action(self, player):
+        hold, player.action_hold = player.action_hold, None
+        if hold is None or self.finished or not player.alive:
+            return False
+        return self.class_action(player, boosted=hold >= SUPER_HOLD)
+
+    def class_action(self, player, *, boosted=False):
+        if self.finished or not player.alive or (boosted and (
+                not player.super_ready or player.super_wait > 0)):
+            return False
+        skill = player.rogue_class
+        if not boosted and player.class_wait > 0:
+            return False
+        if skill == "knight":
+            if player.shield_wait > 0:
+                return False
+            player.shield_wait = self.shield_recharge
+            radius = KNIGHT_SUPER_RADIUS if boosted else 1.8
+            cells = self.explode(player.pos, 0, owner=player.number, radius=radius,
+                                 damage=3 if boosted else 1, nonlethal=True,
+                                 color=CLASS_COLORS[skill], boosted=boosted)
+            for e in self.enemies:
+                if e.hp and e.pos in cells and e.kind != "broodkeeper":
+                    dx, dy = aim_cardinal((e.x - player.x, e.y - player.y))
+                    dest = offset(e.pos, (dx, dy))
+                    if dest != e.pos and self.walkable(dest) and not any(
+                            q.alive and q.pos == dest for q in self.players):
+                        e.x, e.y = map(float, dest)
+        elif skill == "pusher":
+            if not shove_line(self, player, boosted=boosted):
+                return False
+            self.fx.emit("super" if boosted else "hit", offset(player.pos, player.facing),
+                         color=CLASS_COLORS[skill], direction=player.facing)
+            if boosted:
+                self.cue("super", offset(player.pos, player.facing))
+        elif skill == "classic":
+            return not boosted and (self.use_special(player, "L") or self.use_special(player, "R"))
+        else:
+            from blast_arena import Bomb
+            if any(b.pos == player.pos or (b.owner == player.number and b.rogue_bonus)
+                   for b in self.bombs):
+                return False
+            bomb = Bomb(player.pos, player.number, player.power, fuse=BOMB_FUSE,
+                        rogue_bonus=True)
+            if not arm_class_bomb(self, player, bomb, supercharged=boosted):
+                return False
+            self.bombs.append(bomb)
+            self.cue("plant", bomb.pos)
+            if boosted:
+                self.fx.emit("charge", bomb.pos, color=CLASS_COLORS[skill])
+        player.class_wait = CLASS_WAIT.get(skill, 1.5)
+        if boosted:
+            player.super_wait = SUPER_WAIT[skill]
+        return True
 
     def special_enabled(self, item):
         return self.sentry_enabled if item == "U" else item in self.enabled_specials
@@ -454,6 +549,15 @@ class RogueRun:
 
     def collect_item(self, p):
         item = self.items.get(p.pos)
+        if item == SUPER_ITEM:
+            if p.rogue_class != "classic" and not p.super_ready:
+                p.super_ready = True
+                del self.items[p.pos]
+                self.cue("super_pickup", p.pos)
+                self.fx.emit("super", p.pos, color=CLASS_COLORS[p.rogue_class])
+            return
+        if item == "F" and p.rogue_class == "necromancer":
+            return
         if item in ROGUE_SPECIALS:
             if self.add_special(p, item, SPECIAL_CHARGES[item]):
                 del self.items[p.pos]
@@ -481,17 +585,26 @@ class RogueRun:
         dropped = [item]
         weapon_drops = self.enabled_specials + ("U" if self.sentry_enabled else "")
         if enemy.kind == "broodkeeper":
+            # Claim one core per boss; later bosses give other pilots a turn.
+            if (any(p.alive and p.rogue_class != "classic" and not p.super_ready for p in self.players)
+                    and SUPER_ITEM not in self.items.values()):
+                dropped.insert(0, SUPER_ITEM)
             dropped.extend(["B", "S", "U" if self.sentry_enabled else self.rng.choice(weapon_drops or "F")])
         elif enemy.kind == "warden":
             dropped.append(self.rng.choice(weapon_drops or "BS"))
         elif enemy.kind == "skimmer" and weapon_drops and self.rng.random() < .38:
             dropped.append(self.rng.choice(weapon_drops))
+        accepts_fire = any(p.alive and p.rogue_class != "necromancer" for p in self.players)
         for item in dropped:
-            candidates = [(x + dx, y + dy) for dx in range(-2, 3) for dy in range(-2, 3)
-                          if abs(dx) + abs(dy) <= 2 and self.walkable((x + dx, y + dy))
+            if item == "F" and not accepts_fire:
+                item = self.rng.choice("BS")
+            reach = 6 if item == SUPER_ITEM else 2
+            candidates = [(x + dx, y + dy) for dx in range(-reach, reach + 1)
+                          for dy in range(-reach, reach + 1)
+                          if abs(dx) + abs(dy) <= reach and self.walkable((x + dx, y + dy))
                           and (x + dx, y + dy) not in self.items]
             if candidates:
-                cell = min(candidates, key=lambda p: (p in self.fire, distance(p, (x, y))))
+                cell = min(candidates, key=lambda p: (p in self.fire, p[1] < y, distance(p, (x, y))))
                 self.items[cell] = item
 
     def hit_enemy(self, enemy, damage, owner, flame=None):
@@ -509,19 +622,79 @@ class RogueRun:
         else:
             self.cue("hurt", enemy.pos)
 
-    def explode(self, pos, power, slow=False, owner=None, *, planted=True):
-        cells = super().explode(pos, power, slow, owner, planted=planted)
+    def radial_cells(self, pos, radius):
+        """A Euclidean disk; crates catch the blast, solid walls cast shadows."""
+        blocked = self.walls | self.crates
+
+        def clear(cell):
+            dx, dy = cell[0] - pos[0], cell[1] - pos[1]
+            steps = max(abs(dx), abs(dy))
+            prev = pos
+            for step in range(1, steps + 1):
+                tile = (pos[0] + round(dx * step / steps), pos[1] + round(dy * step / steps))
+                tx, ty = tile
+                if tx != prev[0] and ty != prev[1]:
+                    if (tx, prev[1]) in blocked and (prev[0], ty) in blocked:
+                        return False
+                if tile != cell and (tile in self.walls or tile in self.crates):
+                    return False
+                prev = tile
+            return True
+
+        reach = math.ceil(radius)
+        return {(pos[0] + dx, pos[1] + dy)
+                for dx in range(-reach, reach + 1) for dy in range(-reach, reach + 1)
+                if dx * dx + dy * dy <= radius * radius
+                and self.in_bounds((pos[0]+dx, pos[1]+dy))
+                and (pos[0]+dx, pos[1]+dy) not in self.walls
+                and clear((pos[0]+dx, pos[1]+dy))}
+
+    def explode(self, pos, power, slow=False, owner=None, *, planted=True,
+                radius=0., damage=1, nonlethal=False, color=None, boosted=False):
+        cells = self.radial_cells(pos, radius) if radius else (
+            {pos} if slow else self.rays(pos, min(power, self.upgrade_cap)))
+        if not slow:
+            self.nonlethal_fire.difference_update(cells)
+            if nonlethal:
+                self.nonlethal_fire.update(cells)
+        if radius:
+            self.ring_blasts.append((pos, frozenset(cells), radius, color, .65))
+            if boosted:
+                self.fx.emit("super", pos, color=color, power=radius)
+        cells = super().explode(pos, power, slow, owner, planted=planted, cells=cells,
+                                visual=not radius, sound="super" if boosted else None)
         if slow:
             for enemy in self.enemies:
                 if enemy.pos in cells:
-                    enemy.chill = 2.0
+                    enemy.chill = 2.
         else:
+            self.fizzle_bombs(cells)
             self.flame_serial += 1
             self.flame_ids.update(dict.fromkeys(cells, self.flame_serial))
             for enemy in self.enemies:
                 if enemy.pos in cells:
-                    self.hit_enemy(enemy, 1, owner, self.flame_serial)
+                    self.hit_enemy(enemy, damage, owner, self.flame_serial)
         return cells
+
+    def fizzle_bombs(self, cells):
+        still_armed = []
+        for bomb in self.bombs:
+            if bomb.pos in cells:
+                self.cue("fizzle", bomb.pos)
+            else:
+                still_armed.append(bomb)
+        self.bombs[:] = still_armed
+
+    def resolve_bombs(self):
+        self.fizzle_bombs(self.fire)
+        for bomb in self.bombs[:]:
+            if bomb.fuse > 0 or not any(b is bomb for b in self.bombs):
+                continue
+            self.bombs.remove(bomb)
+            color = CLASS_COLORS[self.players[bomb.owner].rogue_class]
+            self.explode(bomb.pos, bomb.power, bomb.slow, bomb.owner,
+                         radius=bomb.rogue_radius, damage=bomb.rogue_damage,
+                         color=color, boosted=bomb.rogue_super)
 
     def rocket_target_at(self, cell):
         return any(enemy.hp and enemy.pos == cell for enemy in self.enemies)
@@ -678,6 +851,9 @@ class RogueRun:
         if self.finished:
             return
         self.age += dt
+        self.fx.update(dt)
+        self.ring_blasts = [(pos, cells, radius, color, t-dt)
+                           for pos, cells, radius, color, t in self.ring_blasts if t > dt]
         self.boss_banner = max(0, self.boss_banner - dt)
         self.camera_top -= self.scroll_speed * dt
         alive = [p for p in self.players if p.alive]
@@ -690,6 +866,14 @@ class RogueRun:
         for p in alive:
             p.invulnerable = max(0, p.invulnerable - dt)
             p.shield_wait = max(0, p.shield_wait - dt)
+            p.class_wait = max(0, p.class_wait - dt)
+            p.super_wait = max(0, p.super_wait - dt)
+            if p.action_hold is not None:
+                previous = p.action_hold
+                p.action_hold = min(SUPER_HOLD, previous + dt)
+                if previous < SUPER_HOLD <= p.action_hold and p.super_wait <= 0:
+                    self.cue("super_charge", p.pos)
+                    self.fx.emit("charge", p.pos, color=CLASS_COLORS[p.rogue_class])
             if p.y + .60 >= self.bottom:
                 p.alive = False
                 p.hp = 0
@@ -702,9 +886,13 @@ class RogueRun:
         super().update(dt, directions, portal_holds)
         if self.finished:
             return
+        self.nonlethal_fire.intersection_update(self.fire)
         self.flame_ids = {c: uid for c, uid in self.flame_ids.items() if c in self.fire}
         self.height = max(self.height, max((-p.y for p in self.players if p.alive), default=0))
         self.spawn_wave(dt)
         self.update_enemies(dt)
         rogue_sentry.update_sentries(self, dt)
+        for p in alive:
+            if p.alive and self.items.get(p.pos) == SUPER_ITEM:
+                self.collect_item(p)
         self.check_round_end()

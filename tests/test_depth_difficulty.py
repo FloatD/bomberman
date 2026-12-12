@@ -11,8 +11,8 @@ from rogue_run import Enemy, FIRST_GATE
 
 
 class BombSafetyTests(unittest.TestCase):
-    def test_easy_bomb_immunity_protects_the_whole_team_but_still_breaks_a_gate_and_hits_enemies(self):
-        for difficulty, owner_hp in (("normal", 2), ("easy", 3)):
+    def test_easy_and_normal_bomb_immunity_protects_the_whole_team_but_still_breaks_a_gate_and_hits_enemies(self):
+        for difficulty, owner_hp in (("hard", 2), ("normal", 3), ("easy", 3)):
             with self.subTest(difficulty=difficulty):
                 a = RogueArena(seats=(0, 1, 2), seed=12, difficulty=difficulty)
                 owner, teammate = a.players[:2]
@@ -32,7 +32,7 @@ class BombSafetyTests(unittest.TestCase):
                 owner.invulnerable = 0
                 a.move(owner, (0, -1), .2)
                 self.assertEqual(owner.pos, (x, y + 1))
-                self.assertEqual(owner.hp, owner_hp - (difficulty == "normal"))
+                self.assertEqual(owner.hp, owner_hp - (difficulty == "hard"))
                 self.assertNotIn((x, y-1), a.crates)
                 self.assertFalse(a.enemies)
                 self.assertEqual(a.kills, 1)
@@ -101,4 +101,4 @@ class DifficultyMenuTests(unittest.TestCase):
         self.assertEqual(a.difficulty, "normal")
         a.bombs[0].fuse = 0
         self.game.update(.01)
-        self.assertEqual(a.players[0].hp, 2)
+        self.assertEqual(a.players[0].hp, 3)

@@ -200,3 +200,63 @@ def sentry_pulse(screen, center, vx, vy):
     tail = round(x - 14*vx/scale), round(y - 14*vy/scale)
     pg.draw.line(screen, (255, 184, 96), tail, center, 3)
     pg.draw.circle(screen, (255, 242, 191), center, 3)
+
+
+@lru_cache(maxsize=1)
+def core_icon():
+    """Faceted upgrade core, distinct from all circular weapon pickups."""
+    surface = pg.Surface((52, 52), pg.SRCALPHA)
+    for r, a in ((25, 16), (22, 23), (20, 42)):
+        pg.draw.circle(surface, (205, 132, 255, a), (26, 26), r, 2)
+    gem = [(26, 6), (43, 18), (38, 37), (26, 46), (14, 37), (9, 18)]
+    pg.draw.polygon(surface, (33, 18, 60), gem)
+    pg.draw.polygon(surface, (255, 215, 136), gem, 2)
+    pg.draw.polygon(surface, (178, 100, 245), [(26, 11), (39, 20), (35, 34), (26, 41), (17, 34), (13, 20)])
+    pg.draw.polygon(surface, (246, 219, 255), [(26, 12), (34, 24), (26, 37), (18, 24)])
+    pg.draw.polygon(surface, (255, 255, 240), [(26, 13), (29, 23), (26, 33), (22, 23)])
+    return surface
+
+
+def ghost_bomb(screen, center, phase, armed, boosted=False):
+    x, y = center
+    y -= 3 + round(2 * math.sin(phase * .65))
+    tint = (250, 203, 255) if boosted else (196, 146, 255)
+    pg.draw.ellipse(screen, (9, 13, 23), (x-10, y+10, 20, 6))
+    pg.draw.circle(screen, (35, 19, 62), (x, y), 11)
+    pg.draw.circle(screen, tint, (x, y), 9, 2)
+    pg.draw.arc(screen, (243, 224, 255), (x-7, y-7, 14, 14), .65, 2.45, 1)
+    for dx in (-3, 3):
+        pg.draw.circle(screen, tint, (x+dx, y+1), 2)
+    if armed:
+        pg.draw.circle(screen, (224, 178, 255), (x+6, y-9), 2 + phase % 2)
+    if boosted:
+        pg.draw.circle(screen, (252, 216, 248), (x, y), 14, 1)
+
+
+def arc_blast(screen, origin, cells, radius, tint, life, tile):
+    """Visualize the actual blast disk and light the reachable floor tiles."""
+    local_r = math.ceil(radius * tile)
+    width = max(tile + 2, local_r * 2 + tile + 2)
+    mid = width // 2
+    layer = pg.Surface((width, width), pg.SRCALPHA)
+    strength = max(0., min(1., life / .65))
+    tint = tint or (255, 162, 120)
+    for dx, dy in cells:
+        px, py = mid + dx * tile, mid + dy * tile
+        pg.draw.rect(layer, (*tint, round(27 * strength)),
+                     (px-tile//2+2, py-tile//2+2, tile-4, tile-4), border_radius=8)
+    # Thin perimeter rather than a solid flash keeps the surrounding arena readable.
+    pg.draw.circle(layer, (*tint, round(137 * strength)), (mid, mid), local_r, 2)
+    pg.draw.circle(layer, (*mix(tint, (255, 255, 255), .55), round(189 * strength)),
+                   (mid, mid), max(1, round(local_r * (1. - strength * .64))), 2)
+    screen.blit(layer, (origin[0] - mid, origin[1] - mid))
+
+
+def super_aim(screen, center, amount, color):
+    x, y = center
+    pg.draw.circle(screen, (18, 25, 36), center, 22, 3)
+    pg.draw.arc(screen, color, (x-22, y-22, 44, 44), math.pi/2,
+                math.pi/2 + math.tau * min(1, amount), 3)
+    if amount >= 1:
+        for dx, dy in ((0, -26), (-26, 0), (26, 0), (0, 26)):
+            pg.draw.circle(screen, (238, 255, 255), (x + dx, y + dy), 2)

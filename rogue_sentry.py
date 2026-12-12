@@ -98,7 +98,7 @@ def update_sentries(arena, dt):
                 sentry.facing = (vx, vy)
                 arena.sentry_shots.append(SentryShot(sx, sy, vx, vy, sentry.owner))
             sentry.cooldown = SENTRY_INTERVAL
-            arena.cue("shoot", sentry.pos)
+            arena.cue("sentry", sentry.pos)
             break
         else:
             sentry.cooldown = max(0, sentry.cooldown)

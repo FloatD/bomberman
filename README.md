@@ -30,16 +30,21 @@ The arena continuously scrolls down as you climb **up**. Random left, center and
 - **Warden** takes at least four hits and telegraphs a two-heart shockwave.
 - **Broodmother** first arrives at 32 m, then hovers near the top of the screen and summons fast Crawlers that must navigate around walls and crates. An amber ring telegraphs each summon.
 
-**Difficulty:** Easy scrolls slowest and makes planted bomb blasts harmless to players. Normal scrolls slower than the original and your own bombs can damage you. Hard keeps the original scroll speed and self-damage. In co-op your bombs never damage teammates. Enemy attacks and the trailing edge are dangerous on all difficulties.
+**Difficulty:** Easy scrolls slowest and Normal is faster. Planted bombs don't damage players on either. Hard keeps the original scroll speed and lets your own planted bombs hurt you. Enemy attacks and the trailing edge are dangerous on all difficulties. A Depth Run blast cancels any other bomb it catches with a fizzle, not a second explosion. Versus still has chain reactions.
 
-**Classes:** With Classes set to **Random**, each pilot rolls a distinct class at the start of each run. Switch Classes off to use classic bombs.
+**Classes:** Choose **Random**, **Off**, or **Pick class** in Match Setup. Random rolls each pilot independently every run, including on retries. Two players can roll the same class. Pick class lets each pilot choose a class, Random or Off on the next screen. **A / Space** plants a timed bomb; **X / C** uses the class weapon. Classes Off lets X fire a stocked laser or rocket instead.
 
-- **Knight:** Five hearts and a shield that absorbs a hit, then recharges in 4, 6, or 9 seconds on Easy, Normal, or Hard.
-- **Ranged:** Throws a bomb in the direction you're facing. It explodes on impact or when it reaches the end of its throw. Face an adjacent obstacle for a timed plant instead.
-- **Seeker:** Plants a bomb that hunts a nearby enemy through open lanes. Face an adjacent crate to leave a timed bomb for clearing a gate.
-- **Pusher:** Walk into regular bombs to kick them, or push an interior wall block when there is room behind it.
+| Class | X / C | Super Core enhancement (hold, then release X / C) |
+| --- | --- | --- |
+| Knight | Spend your one-hit shield on a close burst and knock enemies back. Five hearts; the shield recharges after 4/6/9 seconds on Easy/Normal/Hard. | Nova: a 3.5-tile-radius circular explosion that deals 3 damage. Requires a ready shield. |
+| Ranged | Throw a bomb up to six tiles, then detonate on impact or at the end of its throw. A point-blank throw lands with a short fuse. | Mortar: up to eight tiles with a wider circular blast. |
+| Necromancer | Send a ghost bomb to follow nearby enemies around walls. Both the planted and homing bombs have a small circular blast. Longer Blast pickups are left for other pilots. | Wraith: hunts faster and farther and does triple damage, without increasing the blast radius. |
+| Pusher | Walk into or shove a line of up to three crates, interior walls, or regular bombs. The front bomb can slide until it hits something. | Ram: push that same line up to three tiles if there's room. |
+| Melee | Toss a bomb up and into the next tile; it lands with a short fuse. | Ground Slam: a short toss with a heavier circular blast. |
 
-**Upgrades:** Set the cap from **2 to 10** (default **5**) in Match Setup. Firepower adds exactly one tile per direction per pickup. Walls still stop blasts and crates stop an arm on impact. Laser, rocket, ice, and Sentry pickups stack separately. Your class bomb is always available on **Space / A**; use **Q / B** for laser, **R / X** for rocket, **E / RB** for ice, and **F / LB** for Sentry. A deployed Sentry lasts 12 seconds and takes one shot per second at visible enemies.
+Only the **Broodmother** drops a Super Core. Pick up the purple and gold gem to unlock that class's super for the rest of the run. Hold the class button for about 0.6 seconds and release to use it; tapping still uses the normal class weapon. Supers have longer cooldowns. Each pilot can claim one core, and later Broodmothers let other pilots unlock theirs.
+
+**Upgrades:** Set the cap from **2 to 10** (default **5**) in Match Setup. Firepower adds exactly one tile per direction per pickup for standard bombs. Walls still stop blasts and crates stop an arm on impact. Laser, rocket, ice, and Sentry pickups stack separately. **Q / B** fires laser, **R / Y** fires rocket, **E / RB** deploys ice, and **F / LB** deploys a Sentry. A deployed Sentry lasts 12 seconds and takes one shot per second at visible enemies.
 
 Depth Run has its own soundtrack, *Redline Below*, and distinct pickup, fuse, explosion, enemy and boss effects. Versus keeps *Undertow Circuit*. The shared **F2 / Xbox Y** audio settings still let you mute music or adjust it separately from effects.
 

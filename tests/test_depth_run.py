@@ -194,7 +194,7 @@ class DepthRunTests(unittest.TestCase):
         q.x, q.y = (14, 0)
         a.explode(p.pos, 1, owner=p.number)
         a.explode(p.pos, 1, owner=p.number)
-        self.assertEqual((p.hp, q.hp), (2, 3))
+        self.assertEqual((p.hp, q.hp), (3, 3))
         p.y = a.bottom
         a.update(.01)
         self.assertFalse(p.alive)

@@ -10,7 +10,11 @@ import arena_art as art
 import rogue_art
 from arena_audio import Audio
 from arena_settings import AudioOptions
-from rogue_run import MAX_LEVEL, ROGUE_COLS, ROGUE_DIFFICULTIES, RogueRun, aim_cardinal
+from rogue_class_abilities import CLASS_INFO, SUPER_HOLD
+from rogue_run import (
+    CLASS_COLORS, MAX_LEVEL, ROGUE_CLASSES, ROGUE_COLS, ROGUE_DIFFICULTIES,
+    SUPER_ITEM, RogueRun, aim_cardinal,
+)
 from crate_drop_rules import BASE_PICKUPS, DropConfigError, DropRules, load_drop_rules
 
 COLS, ROWS, TILE = 17, 15, 40
@@ -49,7 +53,7 @@ START_BUTTON = pg.Rect(CX - 160, 580, 320, 56)
 BACK_BUTTON = pg.Rect(CX - 300, 580, 128, 56)
 FULLSCREEN_BUTTON = pg.Rect(WIDTH - 212, 24, 188, 38)
 AUDIO_BUTTON = pg.Rect(WIDTH - 412, 24, 188, 38)
-DISPLAY_MENU_STATES = ("players", "controls", "setup", "pause", "audio")
+DISPLAY_MENU_STATES = ("players", "controls", "setup", "class_select", "pause", "audio")
 AUDIO_FIELDS = (("music_enabled", "Soundtrack"), ("music_volume", "Music volume"),
                 ("sfx_volume", "Effects volume"))
 AUDIO_BACK = pg.Rect(CX - 87, 543, 174, 50)
@@ -59,7 +63,8 @@ MENU_KEYS = {
 }
 WEAPON_ABILITIES = {"L": "laser", "R": "rocket", "T": "slow bomb"}
 ROGUE_WEAPON_KEYS = {pg.K_q: "L", pg.K_r: "R", pg.K_e: "T", pg.K_f: "U"}
-ROGUE_PAD_ACTIONS = {"laser": "L", "rocket": "R", "portal": "T", "sentry": "U"}
+ROGUE_PAD_ACTIONS = {"laser": "L", "audio": "R", "portal": "T", "sentry": "U"}
+CLASS_CHOICES = ("random", "classic", *ROGUE_CLASSES)
 PICKUP_LABELS = {
     "B": "Extra bomb", "F": "Longer blast", "S": "Speed boost",
     "L": "Laser pistol", "R": "Rocket launcher", "T": "Slow bomb", "P": "Push",
@@ -137,6 +142,10 @@ class Player:
     max_hp: int = 3
     rogue_class: str = "classic"
     shield_wait: float = 0.0
+    class_wait: float = 0.0
+    super_wait: float = 0.0
+    super_ready: bool = False
+    action_hold: float | None = None
     specials: dict = field(default_factory=dict)
 
     @property
@@ -159,6 +168,14 @@ class Bomb:
     age: float = 0.0
     slide_direction: tuple | None = None
     slide_wait: float = 0.0
+    rogue_motion: str | None = None
+    rogue_direction: tuple = (0, 0)
+    rogue_wait: float = 0.0
+    rogue_steps: int = 0
+    rogue_radius: float = 0.0
+    rogue_damage: int = 1
+    rogue_super: bool = False
+    rogue_bonus: bool = False
 
 
 @dataclass
@@ -592,7 +609,7 @@ class Arena:
             not p.alive or p.ability not in ("bomb", "slow bomb")
             or any(b.pos == p.pos for b in self.bombs)
             or (p.ability == "bomb" and
-                sum(b.owner == p.number and not b.slow for b in self.bombs) >= p.capacity)
+                sum(b.owner == p.number and not b.slow and not b.rogue_bonus for b in self.bombs) >= p.capacity)
         ):
             return False
 
@@ -685,10 +702,11 @@ class Arena:
             return self.place(p)
         self.shoot(p, p.ability)
 
-    def explode(self, pos, power, slow=False, owner=None, *, planted=True):
-        cells = {pos} if slow else self.rays(pos, min(power, self.upgrade_cap))
-        self.cue("freeze" if slow else "blast", pos)
-        if not slow:
+    def explode(self, pos, power, slow=False, owner=None, *, planted=True, cells=None, visual=True, sound=None):
+        if cells is None:
+            cells = {pos} if slow else self.rays(pos, min(power, self.upgrade_cap))
+        self.cue(sound or ("freeze" if slow else "blast"), pos)
+        if not slow and visual:
             self.blast_visuals.append((pos, frozenset(cells), 0.65, planted))
         for cell in cells:
             if slow:
@@ -1173,6 +1191,15 @@ class Arena:
             else:
                 b.fuse -= dt
 
+        self.resolve_bombs()
+
+        for p in self.players:
+            if p.alive and p.pos in self.fire:
+                self.touch_fire(p)
+
+        self.check_round_end()
+
+    def resolve_bombs(self):
         queue = [
             b for b in self.bombs
             if b.fuse <= 0 or b.pos in self.fire
@@ -1190,12 +1217,6 @@ class Arena:
                 queue.extend(
                     other for other in self.bombs if other.pos in cells
                 )
-
-        for p in self.players:
-            if p.alive and p.pos in self.fire:
-                self.touch_fire(p)
-
-        self.check_round_end()
 
     def move_bombs(self, dt):
         for bomb in self.bombs:
@@ -1311,8 +1332,10 @@ class Controllers:
             return (1 if x > 0 else -1), 0
         return 0, (1 if y > 0 else -1)
 
-    def action(self, event):
-        if event.type not in (pg.JOYBUTTONDOWN, pg.CONTROLLERBUTTONDOWN):
+    def action(self, event, *, released=False):
+        joy_event, controller_event = ((pg.JOYBUTTONUP, pg.CONTROLLERBUTTONUP) if released
+                                       else (pg.JOYBUTTONDOWN, pg.CONTROLLERBUTTONDOWN))
+        if event.type not in (joy_event, controller_event):
             return None, None
 
         for i, slot in enumerate(self.slots):
@@ -1320,10 +1343,10 @@ class Controllers:
                 continue
             if slot["pad"] and i not in self.maps:
                 # A mapped pad emits both events. Only handle the SDL mapping.
-                if event.type == pg.CONTROLLERBUTTONDOWN:
+                if event.type == controller_event:
                     return i, STANDARD_PAD_BUTTONS.get(event.button, "other")
                 return None, None
-            if event.type == pg.JOYBUTTONDOWN:
+            if event.type == joy_event:
                 mapping = self.maps.get(i, PAD_BUTTONS)
                 if event.button in mapping:
                     return i, PAD_ACTIONS[mapping.index(event.button)]
@@ -1374,6 +1397,8 @@ class Game:
         self.mode = "versus"
         self.rogue_difficulty = "normal"
         self.rogue_classes = True
+        self.class_choices = {}
+        self.class_focus = 0
         self.rogue_upgrade_cap = MAX_LEVEL
         self.weapons = True
         self.slow_bombs = True
@@ -1473,7 +1498,10 @@ class Game:
                 self.claims[0] = "keyboard"  # Start solo without a separate join step.
                 seats = [0]
             self.arena = RogueArena(seats=seats, difficulty=self.rogue_difficulty,
-                                    classes_enabled=self.rogue_classes, upgrade_cap=self.rogue_upgrade_cap, **options)
+                                    classes_enabled=self.rogue_classes is True,
+                                    class_choices={i: self.class_choices.get(i, "random") for i in seats}
+                                    if self.rogue_classes == "pick" else None,
+                                    upgrade_cap=self.rogue_upgrade_cap, **options)
         else:
             self.arena = Arena(len(seats), map_type=self.map_type, **options)
             for player, device in zip(self.arena.players, self.claims):
@@ -1506,9 +1534,10 @@ class Game:
             difficulty = ("rogue_difficulty", "Difficulty",
                           tuple((key, name) for key, (name, _) in ROGUE_DIFFICULTIES.items()),
                           ROGUE_DIFFICULTIES[self.rogue_difficulty][1])
-            classes = ("rogue_classes", "Classes", ((True, "Random"), (False, "Off")),
-                       "Each pilot rolls a bomb style and perk." if self.rogue_classes
-                       else "Everyone uses the classic bomb.")
+            classes = ("rogue_classes", "Classes", ((True, "Random"), (False, "Off"), ("pick", "Pick class")),
+                       {True: "Each pilot rolls independently; duplicates are allowed.",
+                        False: "Everyone uses the classic bomb.",
+                        "pick": "Choose a class, Random or Off for each pilot."}[self.rogue_classes])
             cap = ("rogue_upgrade_cap", "Upgrade cap", tuple((n, str(n)) for n in range(2, 11)),
                    "Max bomb stock, blast, speed and special uses.")
             return [mode, difficulty, classes, cap, *drops]
@@ -1604,13 +1633,67 @@ class Game:
             self.setup_focus = len(rows) + len(PICKUP_LABELS)
             self.change_setup_value(1, confirm=True)
 
+    def start_from_setup(self):
+        if self.mode != "rogue" or self.rogue_classes != "pick":
+            self.start()
+            return
+        if not any(device is not None for device in self.claims):
+            self.claims[0] = "keyboard"
+        self.class_focus = 0
+        self.state = "class_select"
+        self.pad_menu_directions = [self.pads.direction(i) for i in range(4)]
+        self.audio.play("click")
+
+    def class_seats(self):
+        return [i for i, device in enumerate(self.claims) if device is not None]
+
+    def change_class(self, seat, step):
+        old = self.class_choices.get(seat, "random")
+        self.class_choices[seat] = CLASS_CHOICES[(CLASS_CHOICES.index(old) + step) % len(CLASS_CHOICES)]
+        self.audio.play("click")
+
+    def move_class_focus(self, direction, slot=None):
+        dx, dy = direction
+        seats = self.class_seats()
+        if not seats:
+            return
+        if slot is not None and slot in self.claims and dx:
+            seat = self.claims.index(slot)
+            self.class_focus = seats.index(seat)
+            self.change_class(seat, dx)
+        elif dy:
+            self.class_focus = (self.class_focus + dy) % len(seats)
+        elif dx:
+            self.change_class(seats[self.class_focus], dx)
+
+    def class_row_rect(self, row):
+        return pg.Rect(CX - 346, 218 + row * 79, 692, 66)
+
+    def class_event(self, seat, *, released=False):
+        player = self.arena.players[seat]
+        direction = self.directions().get(seat, (0, 0))
+        if direction != (0, 0):
+            player.facing = aim_cardinal(direction)
+        if released:
+            self.arena.stop_class_action(player)
+        else:
+            self.arena.start_class_action(player)
+
+    def cancel_class_actions(self):
+        if self.arena.is_rogue:
+            for player in self.arena.players:
+                player.action_hold = None
+
     def poll_setup_pads(self):
         for slot in range(4):
             direction = self.pads.direction(slot)
             if direction != self.pad_menu_directions[slot]:
                 self.pad_menu_directions[slot] = direction
-                navigate = self.move_audio_focus if self.state == "audio" else self.move_setup_focus
-                navigate(direction)
+                if self.state == "class_select":
+                    self.move_class_focus(direction, slot)
+                else:
+                    navigate = self.move_audio_focus if self.state == "audio" else self.move_setup_focus
+                    navigate(direction)
 
     def go_to_lobby(self):
         self.audio.play("click")
@@ -1658,7 +1741,7 @@ class Game:
         return (x - rect.left) * WIDTH / rect.width, (y - rect.top) * HEIGHT / rect.height
 
     def events(self):
-        if self.state in ("setup", "audio"):
+        if self.state in ("setup", "audio", "class_select"):
             self.poll_setup_pads()
 
         for e in pg.event.get():
@@ -1676,7 +1759,7 @@ class Game:
                 self.pads.remove(e.instance_id)
 
                 menu_state = self.audio_return if self.state == "audio" else self.state
-                if menu_state in ("players", "setup"):
+                if menu_state in ("players", "setup", "class_select"):
                     if any(device in lost for device in self.claims):
                         self.go_to_lobby()
                         self.notice = "Controller disconnected. Reconnect and join again."
@@ -1684,6 +1767,7 @@ class Game:
                             if device in lost:
                                 self.claims[i] = None
                 elif self.state == "play" and any(device in lost for device in self.claims):
+                    self.cancel_class_actions()
                     self.state = "pause"
                     self.notice = "Controller disconnected. Reconnect it, then resume."
 
@@ -1703,6 +1787,15 @@ class Game:
                             (slot, stage + 1) if stage + 1 < len(PAD_ACTIONS) else None
                         )
                 continue
+
+            if e.type == pg.WINDOWFOCUSLOST:
+                self.cancel_class_actions()
+            if self.state == "play" and self.arena.is_rogue and not self.arena.finished:
+                if e.type == pg.KEYUP and e.key == pg.K_c and "keyboard" in self.claims:
+                    self.class_event(self.claims.index("keyboard"), released=True)
+                release_slot, release_action = self.pads.action(e, released=True)
+                if release_action == "rocket" and release_slot in self.claims:
+                    self.class_event(self.claims.index(release_slot), released=True)
 
             slot, action = self.pads.action(e)
             key = e.key if e.type == pg.KEYDOWN else None
@@ -1726,6 +1819,8 @@ class Game:
                     self.binding = None
                 elif self.state == "audio":
                     self.toggle_audio()
+                elif self.state == "class_select":
+                    self.open_setup()
                 elif self.state in ("controls", "setup"):
                     self.go_to_lobby()
                 elif self.state == "players":
@@ -1736,9 +1831,8 @@ class Game:
                 ):
                     self.notice = "Reconnect the controller before resuming."
                 else:
-                    self.state = (
-                        "play" if self.state == "pause" else "pause"
-                    )
+                    self.cancel_class_actions()
+                    self.state = ("play" if self.state == "pause" else "pause")
                 continue
 
             if self.state == "players":
@@ -1761,7 +1855,7 @@ class Game:
                 if key == pg.K_BACKSPACE or action == "laser" or BACK_BUTTON.collidepoint(click):
                     self.go_to_lobby()
                 elif key == pg.K_RETURN or action == "pause" or START_BUTTON.collidepoint(click):
-                    self.start()
+                    self.start_from_setup()
                 elif key == pg.K_TAB:
                     self.switch_mode()
                 elif (key == pg.K_F1 or action == "rocket") and self.mode == "versus":
@@ -1772,6 +1866,24 @@ class Game:
                     self.change_setup_value(1, confirm=True)
                 elif click != (-1, -1):
                     self.handle_setup_click(click)
+
+            elif self.state == "class_select":
+                click = self.menu_click(e)
+                if key == pg.K_BACKSPACE or action == "laser" or BACK_BUTTON.collidepoint(click):
+                    self.open_setup()
+                elif key == pg.K_RETURN or action == "pause" or START_BUTTON.collidepoint(click):
+                    self.start()
+                elif key in MENU_KEYS:
+                    self.move_class_focus(MENU_KEYS[key])
+                elif key == pg.K_SPACE or action == "bomb":
+                    self.move_class_focus((1, 0), slot)
+                elif click != (-1, -1):
+                    for row, seat in enumerate(self.class_seats()):
+                        rect = self.class_row_rect(row)
+                        if rect.collidepoint(click):
+                            self.class_focus = row
+                            self.change_class(seat, -1 if click[0] < rect.right - 190 else 1)
+                            break
 
             elif self.state == "audio":
                 if action == "laser" or key == pg.K_BACKSPACE:
@@ -1823,8 +1935,14 @@ class Game:
                         self.notice = ""
 
                 elif key == pg.K_p or action == "pause":
+                    self.cancel_class_actions()
                     self.state = "pause"
 
+                elif self.arena.is_rogue and key == pg.K_c and "keyboard" in self.claims:
+                    if not getattr(e, "repeat", False):
+                        self.class_event(self.claims.index("keyboard"))
+                elif self.arena.is_rogue and action == "rocket" and slot in self.claims:
+                    self.class_event(self.claims.index(slot))
                 elif self.arena.is_rogue and key in ROGUE_WEAPON_KEYS and "keyboard" in self.claims:
                     self.shoot(self.claims.index("keyboard"), ROGUE_WEAPON_KEYS[key])
                 elif (self.arena.is_rogue and action in ROGUE_PAD_ACTIONS and slot is not None
@@ -1923,6 +2041,8 @@ class Game:
             self.draw_menu()
         elif self.state == "setup":
             self.draw_setup()
+        elif self.state == "class_select":
+            self.draw_class_picker()
         elif self.state == "audio":
             self.draw_audio()
         else:
@@ -2237,7 +2357,7 @@ class Game:
         for (x, y), item in a.items.items():
             if (x, y) not in a.fire:
                 center = (ox + x*TILE + TILE//2, oy + y*TILE + TILE//2)
-                icon = art.pickup_icon(item, TILE - 4)
+                icon = rogue_art.core_icon() if item == SUPER_ITEM else art.pickup_icon(item, TILE - 4)
                 self.canvas.blit(icon, icon.get_rect(center=center))
 
         for b in a.bombs:
@@ -2253,13 +2373,26 @@ class Game:
             if motion in ("throw", "seek"):
                 rogue_art.class_bomb_mark(self.canvas, center, motion,
                                           getattr(b, "rogue_direction", (0, 0)), phase)
-            art.bomb(self.canvas, center, COLORS[b.owner], b.fuse, b.slow, slow_age=b.age)
+            if a.is_rogue and b.rogue_radius and a.players[b.owner].rogue_class == "necromancer":
+                rogue_art.ghost_bomb(self.canvas, center, phase, b.fuse <= .57, b.rogue_super)
+            else:
+                if motion == "uppercut":
+                    t = 1 - max(0., b.rogue_wait) / .19
+                    dx, dy = b.rogue_direction
+                    rogue_art.class_bomb_mark(self.canvas, center, "throw", b.rogue_direction, phase)
+                    center = (round(center[0] + dx*TILE*t),
+                              round(center[1] + dy*TILE*t - 18*math.sin(math.pi*t)))
+                art.bomb(self.canvas, center, COLORS[b.owner], b.fuse, b.slow, slow_age=b.age)
 
         for (x, y), t in a.slow_blast.items():
             center = (ox + x * TILE + TILE // 2, oy + y * TILE + TILE // 2)
             pg.draw.circle(self.canvas, (102, 217, 255), center, 12, 2)
 
         art.draw_blasts(self.canvas, a.blast_visuals, (ox, oy), TILE)
+        if a.is_rogue:
+            for (x, y), cells, radius, color, life in a.ring_blasts:
+                rogue_art.arc_blast(self.canvas, (ox + x*TILE + TILE//2, oy + y*TILE + TILE//2),
+                                    [(cx-x, cy-y) for cx, cy in cells], radius, color, life, TILE)
         for (x, y), remaining in a.portal_flashes.items():
             center = (ox + x * TILE + TILE // 2, oy + y * TILE + TILE // 2)
             art.portal_flash(self.canvas, center, a.portal_marks[x, y], remaining / PORTAL_FLASH)
@@ -2361,7 +2494,7 @@ class Game:
             if not p.human:
                 continue
             x = ox + 360 + 202 * p.number
-            suit = p.rogue_class.upper()
+            suit = "NECRO" if p.rogue_class == "necromancer" else p.rogue_class.upper()
             self.panel((x, 8, 193, 72), border=COLORS[p.number] if p.alive else (63, 71, 83))
             self.text(f"P{p.number + 1}  {suit}", x + 10, 15, 20, COLORS[p.number])
             rogue_art.health_pips(self.canvas, (x + 151, 22), p.hp if p.alive else 0,
@@ -2374,12 +2507,18 @@ class Game:
                 offset = x + 19 + i*34
                 icon = art.pickup_icon(item, 16)
                 self.canvas.blit(icon, icon.get_rect(center=(offset, 40)))
-                self.text(value, offset + 13, 40, 20, (169, 188, 208), True)
-            if suit == "KNIGHT":
-                ready = p.shield_wait <= 0
-                ink = (111, 235, 206) if ready else (169, 188, 208)
-                rogue_art.shield_icon(self.canvas, (x + 118, 40), ink)
-                self.text("READY" if ready else f"{p.shield_wait:.1f}s", x + 153, 40, 20, ink, True)
+                self.text("–" if item == "F" and p.rogue_class == "necromancer" else value,
+                          offset + 13, 40, 20, (169, 188, 208), True)
+            action_wait = max(p.class_wait, p.shield_wait)
+            action_key = "C" if self.claims[p.number] == "keyboard" else "X"
+            ink = CLASS_COLORS[p.rogue_class] if action_wait <= 0 else (169, 188, 208)
+            if p.super_ready:
+                ink = (255, 219, 137) if p.super_wait <= 0 else (169, 188, 208)
+                label = f"HOLD {action_key}" if p.super_wait <= 0 else f"SUPER {p.super_wait:.1f}s"
+            else:
+                label = f"{action_key} READY" if action_wait <= 0 else f"{action_key} {action_wait:.1f}s"
+            if p.rogue_class != "classic" or p.super_ready:
+                self.text(label, x + 150, 40, 20, ink, True)
 
             for i, item in enumerate(("L", "R", "T", "U")):
                 icon = art.pickup_icon(item, 19)
@@ -2419,9 +2558,13 @@ class Game:
                 continue
             frame = (ticks // 120) % 4
             rogue_art.draw_enemy(self.canvas, enemy, position, frame)
+        a.fx.draw(self.canvas, ox, oy, TILE)
         for p in a.players:
             if p.alive:
                 x, y = center((p.x, p.y), oy)
+                if p.action_hold is not None and p.super_wait <= 0:
+                    rogue_art.super_aim(self.canvas, (x, y), p.action_hold / SUPER_HOLD,
+                                        CLASS_COLORS[p.rogue_class])
                 rogue_art.health_pips(self.canvas, (x, y - 23), p.hp, p.max_hp, 31)
 
         if a.age < 2.8 or a.boss_banner:
@@ -2435,9 +2578,36 @@ class Game:
         self.canvas.set_clip(None)
         pg.draw.rect(self.canvas, accent, clip.inflate(4, 4), 2, border_radius=5)
         pg.draw.line(self.canvas, (240, 105, 121), (clip.x, clip.bottom), (clip.right, clip.bottom), 2)
-        self.draw_hints(704, ("A", "Space", "Class bomb"), ("B", "Q", "Laser"),
-                        ("X", "R", "Rocket"), ("RB", "E", "Ice"), ("LB", "F", "Sentry"),
+        self.draw_hints(704, ("A", "Space", "Bomb"), ("X", "C", "Class weapon"), ("B", "Q", "Laser"),
+                        ("Y", "R", "Rocket"), ("RB", "E", "Ice"), ("LB", "F", "Sentry"),
                         ("Menu", "P", "Pause"), ("F11", "Fullscreen"))
+
+    def draw_class_picker(self):
+        self.text("03   /   LOADOUTS", CX, 83, 20, COLORS[0], True)
+        self.text("PICK YOUR CLASS", CX, 135, 78, (228, 245, 255), True)
+        self.text("Every pilot can choose independently. Broodmother drops a Super Core.",
+                  CX, 181, 24, (169, 188, 208), True)
+        for row, seat in enumerate(self.class_seats()):
+            rect = self.class_row_rect(row)
+            active = self.class_focus == row
+            choice = self.class_choices.get(seat, "random")
+            title, detail, super_name = CLASS_INFO.get(
+                choice, ("Random", "A fresh roll each run. Duplicate classes allowed.", ""))
+            color = CLASS_COLORS.get(choice, COLORS[seat])
+            self.panel(rect, (30, 56, 76) if active else (24, 34, 54),
+                       COLORS[seat] if active else (46, 63, 87))
+            self.text(f"P{seat + 1}", rect.x + 20, rect.y + 13, 28, COLORS[seat])
+            self.text(detail, rect.x + 75, rect.y + 12, 24)
+            if super_name:
+                self.text(f"SUPER: {super_name.upper()}", rect.x + 75, rect.y + 39, 20, color)
+            self.text("<", rect.right - 202, rect.centery, 24, COLORS[seat], True)
+            self.text(title, rect.right - 111, rect.centery, 28, color, True)
+            self.text(">", rect.right - 22, rect.centery, 24, COLORS[seat], True)
+        self.panel(BACK_BUTTON)
+        self.draw_hints(BACK_BUTTON.centery, ("B", "Back"), center=BACK_BUTTON.centerx)
+        self.draw_menu_button(START_BUTTON, "START GAME")
+        self.draw_hints(662, ("D-pad", "Arrows", "Choose"), ("A", "Space", "Next class"),
+                        ("X", "C", "Class weapon in game"))
 
     def draw_crate_drops(self):
         self.panel((884, 538, 232, 150))
