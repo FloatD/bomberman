@@ -7,6 +7,7 @@ import pygame as pg
 INK = (7, 12, 21)
 AMBER = (255, 188, 87)
 ICE = (109, 222, 251)
+PORTAL_COLORS = ((66, 236, 177), (200, 125, 255))
 
 
 def mix(a, b, weight):
@@ -57,6 +58,40 @@ def tile(size, kind, alternate):
         pg.draw.line(s, (44, 66, 78), (5, size - 7), (10, size - 7))
         pg.draw.line(s, (44, 66, 78), (5, size - 7), (5, size - 11))
     return s
+
+
+@lru_cache(maxsize=32)
+def portal_pad(size, pair, phase):
+    """Draw a floor ring with matching color and one or two bright pips."""
+    w = size * 3
+    c = w // 2
+    surf = pg.Surface((w, w), pg.SRCALPHA)
+    color = PORTAL_COLORS[pair - 1]
+    light = mix(color, (246, 255, 255), .55)
+    dark = mix(color, INK, .74)
+    pulse = (1 + math.sin(phase * math.tau / 12)) / 2
+    # Keep it visibly set into the floor, rather than looking like a pickup.
+    pg.draw.rect(surf, INK, (8, 8, w - 16, w - 16), border_radius=18)
+    pg.draw.rect(surf, dark, (10, 10, w - 20, w - 20), 4, border_radius=16)
+    pg.draw.circle(surf, dark, (c, c), 45)
+    pg.draw.circle(surf, mix(dark, color, .30 + pulse * .16), (c, c), 38, 5)
+    pg.draw.circle(surf, color, (c, c), 46, 7)
+    arc = pg.Rect(c - 46, c - 46, 92, 92)
+    angle = phase * math.tau / 12
+    for offset in (0, math.pi):
+        pg.draw.arc(surf, light, arc, angle + offset, angle + offset + .65, 8)
+    for dx in ((0,) if pair == 1 else (-10, 10)):
+        pg.draw.circle(surf, light, (c + dx, c), 5)
+    return pg.transform.smoothscale(surf, (size, size))
+
+
+def portal_flash(screen, center, pair, remaining):
+    """A brief ripple at both endpoints makes a jump easy to follow."""
+    pulse = pg.Surface((68, 68), pg.SRCALPHA)
+    color = PORTAL_COLORS[pair - 1]
+    pg.draw.circle(pulse, (*color, round(220 * remaining)), (34, 34),
+                   round(20 + (1 - remaining) * 12), 3)
+    screen.blit(pulse, pulse.get_rect(center=center))
 
 
 @lru_cache(maxsize=128)

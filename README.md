@@ -8,7 +8,7 @@ python blast_arena.py
 ```
 
 - **Lobby:** Press **A** on each controller or **Space** on the keyboard to claim a seat. Unclaimed seats are NPCs. Press the Xbox **Menu** (☰) button or **Enter** to continue.
-- **Match setup:** Use the D-pad, left stick or arrow keys to navigate, and **A**, **Space** or left/right to change a setting. Choose Normal or Random Maze, and toggle laser/rocket drops and slow-bomb drops independently. Regular bombs and bomb/speed upgrades stay enabled. Press **Menu** or **Enter** to start, or **B** or **Esc** to return to the lobby.
+- **Match setup:** Use the D-pad, left stick or arrow keys to navigate, and **A**, **Space** or left/right to change a setting. Choose Normal, Random Maze or Portal Works, and toggle laser/rocket drops and slow-bomb drops independently. Regular bombs and bomb/speed upgrades stay enabled. Press **Menu** or **Enter** to start, or **B** or **Esc** to return to the lobby.
 - **In game:** Move with the left stick, D-pad, WASD or arrow keys. Press **A** or **Space** to use your current ability. Press **Menu** or **P** to pause.
 
 In Match Setup, press **F1** or controller **X** to show the debug crate-weight editor. Use up/down to select a row and left/right (or the on-screen minus/plus buttons) to change its weight. The percentages are shares of item drops, not chances per crate. These overrides apply to rounds started with debug mode on, and **Reset weights** restores the JSON defaults. Nothing is written to the file.
@@ -16,6 +16,10 @@ In Match Setup, press **F1** or controller **X** to show the debug crate-weight 
 Run the automated tests with `python -m unittest discover -s tests`.
 
 Slow bombs use a snowflake icon on the board, in drops, and in the HUD. Planted traps fade after five seconds but stay armed until triggered.
+
+## Portal Works
+
+Each starting corner has a portal two tiles away. Stand on a pad and hold **E** on the keyboard or **RB** (right bumper) on a controller for a moment to jump to the pad with the matching color and dot count. Walking across a pad does nothing, and you must release the button before jumping again. Only players travel; blasts and projectiles do not. An occupied, bomb-blocked, or burning exit won't let you through. Bots can use a pad when it offers a safe shortcut toward crates.
 
 ## Crate drops
 

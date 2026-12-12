@@ -25,13 +25,14 @@ NPC_PROFILES = {
 }
 NPC_DIFFICULTIES = tuple(NPC_PROFILES)
 HARD_REACTION_TIME = 0.24
-PAD_ACTIONS = ("bomb", "pause", "laser", "rocket")
-PAD_BUTTONS = (0, 7, 1, 2)
+PAD_ACTIONS = ("bomb", "pause", "laser", "rocket", "portal")
+PAD_BUTTONS = (0, 7, 1, 2, 5)
 STANDARD_PAD_BUTTONS = {
     pg.CONTROLLER_BUTTON_A: "bomb",
     pg.CONTROLLER_BUTTON_START: "pause",
     pg.CONTROLLER_BUTTON_B: "laser",
     pg.CONTROLLER_BUTTON_X: "rocket",
+    pg.CONTROLLER_BUTTON_RIGHTSHOULDER: "portal",
 }
 SETUP_BUTTON = pg.Rect(340, 516, 320, 56)
 START_BUTTON = pg.Rect(340, 579, 320, 56)
@@ -54,6 +55,32 @@ COLORS = [
     (163, 131, 255),
 ]
 SPAWNS = [(1, 1), (COLS - 2, ROWS - 2), (COLS - 2, 1), (1, ROWS - 2)]
+MAPS = {
+    "normal": ("Normal", "Classic arena with fixed pillars."),
+    "random": ("Random Maze", "A fresh maze each match."),
+    "portal": ("Portal Works", "Two pairs of pads link opposite corners."),
+}
+PORTAL_HOLD = 0.30
+PORTAL_FLASH = 0.36
+# Matching numbers connect. Each spawn has a pad two steps away and
+# the fixed crate pattern makes the first moves fair from every corner.
+PORTAL_WORKS = (
+    "#################",
+    "#..1.++.+.++.2..#",
+    "#.#.#.#.+.#.#.#.#",
+    "#..++.+.+.+.++..#",
+    "#+#.#+#...#+#.#+#",
+    "#.+.++..+..++.+.#",
+    "#.#.#.##.##.#.#.#",
+    "#.++..+...+..++.#",
+    "#.#.#.##.##.#.#.#",
+    "#.+.++..+..++.+.#",
+    "#+#.#+#...#+#.#+#",
+    "#..++.+.+.+.++..#",
+    "#.#.#.#.+.#.#.#.#",
+    "#..2.++.+.++.1..#",
+    "#################",
+)
 
 
 @dataclass
@@ -78,6 +105,8 @@ class Player:
     attack_ready_at: float = 0
     hazard_seen: bool = False
     hazard_ready_at: float = 0
+    portal_charge: float = 0
+    portal_latched: bool = False
 
     @property
     def pos(self):
@@ -122,6 +151,45 @@ class Arena:
         rules = drop_rules if drop_rules is not None else load_drop_rules()
         self.drop_rules = rules.for_match(self.enabled_specials)
         self.rng = random.Random(seed)
+        self.map_type = map_type
+        self.portals = {}
+        self.portal_marks = {}
+        self.portal_flashes = {}
+        if map_type == "portal":
+            self.build_portal_works()
+        else:
+            self.build_standard_layout(map_type)
+
+        self.players = [
+            Player(x, y, i, i < humans, facing=(1 if x == 1 else -1, 0))
+            for i, (x, y) in enumerate(SPAWNS)
+        ]
+        self.human_count = humans
+        self.bombs = []
+        self.rockets = []
+        self.beams = []
+        self.fire = {}
+        self.blast_visuals = []
+        self.fire_owner = {}
+        self.slow_blast = {}
+        self.slow_owner = {}
+        self.slow_scored = {}
+        self.items = {}
+        self.time = 180.0
+        self.finished = False
+        self.result = ""
+
+    def build_portal_works(self):
+        layout = {(x, y): mark for y, row in enumerate(PORTAL_WORKS)
+                  for x, mark in enumerate(row)}
+        self.walls = {cell for cell, mark in layout.items() if mark == "#"}
+        self.crates = {cell for cell, mark in layout.items() if mark == "+"}
+        for mark in ("1", "2"):
+            left, right = (cell for cell, m in layout.items() if m == mark)
+            self.portals.update({left: right, right: left})
+            self.portal_marks.update({left: int(mark), right: int(mark)})
+
+    def build_standard_layout(self, map_type):
         if map_type == "random":
             # Carve a connected maze before placing destructible boxes.
             self.walls = {(x, y) for y in range(ROWS) for x in range(COLS)}
@@ -178,25 +246,6 @@ class Arena:
             if (x, y) not in self.walls | clear
             and self.rng.random() < (0.35 if map_type == "random" else 0.66)
         }
-
-        self.players = [
-            Player(x, y, i, i < humans, facing=(1 if x == 1 else -1, 0))
-            for i, (x, y) in enumerate(SPAWNS)
-        ]
-        self.human_count = humans
-        self.bombs = []
-        self.rockets = []
-        self.beams = []
-        self.fire = {}
-        self.blast_visuals = []
-        self.fire_owner = {}
-        self.slow_blast = {}
-        self.slow_owner = {}
-        self.slow_scored = {}
-        self.items = {}
-        self.time = 180.0
-        self.finished = False
-        self.result = ""
 
     def rays(self, pos, power):
         cells = {pos}
@@ -316,16 +365,61 @@ class Arena:
             p.y += math.copysign(distance, dy)
 
         if p.pos != cell:
-            self.collect_item(p)
-            for bomb in self.bombs:
-                if bomb.slow and bomb.pos == p.pos:
-                    bomb.fuse = 0
-            if p.pos in self.fire:
-                self.eliminate(p, self.fire_owner.get(p.pos))
-            if p.pos in self.slow_blast:
-                self.apply_slow(p, p.pos)
+            self.enter_tile(p)
 
         return 0 if blocked else max(0, distance - remaining)
+
+    def enter_tile(self, p):
+        self.collect_item(p)
+        for bomb in self.bombs:
+            if bomb.slow and bomb.pos == p.pos:
+                bomb.fuse = 0
+        if p.pos in self.fire:
+            self.eliminate(p, self.fire_owner.get(p.pos))
+        if p.pos in self.slow_blast:
+            self.apply_slow(p, p.pos)
+
+    def portal_destination(self, p):
+        exit_cell = self.portals.get(p.pos)
+        if (p.alive and exit_cell is not None and exit_cell not in self.fire
+                and self.walkable(exit_cell)
+                and not any(q.alive and q.pos == exit_cell for q in self.players)):
+            return exit_cell
+        return None
+
+    def charge_portal(self, p, held, dt, *, moving=False):
+        if not held:
+            p.portal_latched = False
+        destination = None if not held or moving or p.portal_latched else self.portal_destination(p)
+        if destination is None:
+            p.portal_charge = 0
+            return
+        p.portal_charge += dt
+        if p.portal_charge + 1e-9 < PORTAL_HOLD:
+            return
+
+        self.portal_flashes[p.pos] = self.portal_flashes[destination] = PORTAL_FLASH
+        p.x, p.y = map(float, destination)
+        p.move_target = None
+        p.portal_charge = 0
+        p.portal_latched = True
+        self.enter_tile(p)
+
+    def bot_wants_portal(self, p):
+        if p.move_target is not None or p.portal_latched or not self.crates:
+            return False
+        destination = self.portal_destination(p)
+        if destination is None:
+            return False
+        danger = self.danger()
+        if p.pos in danger or destination in danger or destination in self.slow_tiles():
+            return False
+
+        def distance_to_crate(cell):
+            return min(abs(x - cell[0]) + abs(y - cell[1]) for x, y in self.crates)
+
+        # Opportunistic only: don't change the NPCs' normal routes or target priorities.
+        return distance_to_crate(destination) + 2 < distance_to_crate(p.pos)
 
     def collect_item(self, p):
         item = self.items.pop(p.pos, None)
@@ -843,7 +937,7 @@ class Arena:
         if p.move_target is not None:
             self.advance_move(p, p.move_speed * dt)
 
-    def update(self, dt, directions=None):
+    def update(self, dt, directions=None, portal_holds=()):
         if self.finished:
             return
 
@@ -861,16 +955,32 @@ class Arena:
         self.slow_scored = {c: scored for c, scored in self.slow_scored.items() if c in self.slow_blast}
         self.beams = [(start, end, t - dt) for start, end, t in self.beams if t > dt]
 
+        directions = directions or {}
+        portal_bots = set()
+        if self.portals:
+            self.portal_flashes = {c: t - dt for c, t in self.portal_flashes.items() if t > dt}
+            # Teleport before the motion snapshot so rocket collisions don't
+            # treat a discontinuous jump as a sweep across the whole board.
+            for p in self.players:
+                if not p.alive:
+                    continue
+                if p.human:
+                    self.charge_portal(p, p.number in portal_holds, dt,
+                                       moving=directions.get(p.number, (0, 0)) != (0, 0))
+                else:
+                    held = self.bot_wants_portal(p)
+                    if held:
+                        portal_bots.add(p.number)
+                    self.charge_portal(p, held, dt)
+
         previous_positions = {p.number: (p.x, p.y) for p in self.players}
         for p in self.players:
             p.slow_timer = max(0, p.slow_timer - dt)
             p.weapon_cooldown = max(0, p.weapon_cooldown - dt)
             if p.alive:
                 if p.human:
-                    self.move(
-                        p, (directions or {}).get(p.number, (0, 0)), dt
-                    )
-                else:
+                    self.move(p, directions.get(p.number, (0, 0)), dt)
+                elif p.number not in portal_bots:
                     self.bot(p, dt)
 
         self.update_rockets(dt, previous_positions)
@@ -1019,6 +1129,16 @@ class Controllers:
 
         return None, None
 
+    def portal_held(self, slot):
+        s = self.slots[slot]
+        if not s:
+            return False
+        if s["pad"] and slot not in self.maps:
+            return bool(s["pad"].get_button(pg.CONTROLLER_BUTTON_RIGHTSHOULDER))
+        mapping = self.maps.get(slot, PAD_BUTTONS)
+        button = mapping[PAD_ACTIONS.index("portal")]
+        return button < s["joy"].get_numbuttons() and bool(s["joy"].get_button(button))
+
 
 class Game:
     def __init__(self):
@@ -1084,8 +1204,8 @@ class Game:
 
     def setup_rows(self):
         return [
-            ("map_type", "Map", (("normal", "Normal"), ("random", "Random Maze")),
-             "Classic grid with fixed pillars, or a fresh maze each match."),
+            ("map_type", "Map", tuple((key, name) for key, (name, _) in MAPS.items()),
+             MAPS[self.map_type][1]),
             ("weapons", "Weapons", ((True, "On"), (False, "Off")),
              "Laser pistol and rocket launcher drops."),
             ("slow_bombs", "Slow bombs", ((True, "On"), (False, "Off")),
@@ -1375,7 +1495,14 @@ class Game:
 
     def update(self, dt):
         if self.state == "play":
-            self.arena.update(dt, self.directions())
+            held = set()
+            if self.arena.portals:
+                keys = pg.key.get_pressed()
+                for i, device in enumerate(self.claims):
+                    if ((device == "keyboard" and keys[pg.K_e])
+                            or (isinstance(device, int) and self.pads.portal_held(device))):
+                        held.add(i)
+            self.arena.update(dt, self.directions(), portal_holds=held)
 
     def panel(
         self, rect, color=(24, 34, 54), border=(46, 63, 87)
@@ -1573,7 +1700,7 @@ class Game:
         a = self.arena
         self.text("BLAST ARENA", 28, 24, 36)
         self.text(
-            "LAST PLAYER STANDING",
+            "PORTAL WORKS   /   HOLD E OR RB ON A PAD" if a.portals else "LAST PLAYER STANDING",
             30, 64, 20, (143, 161, 187)
         )
         self.text(
@@ -1588,6 +1715,9 @@ class Game:
                 left, top = OX + x * TILE, OY + y * TILE
                 kind = "wall" if cell in a.walls else "crate" if cell in a.crates else "floor"
                 self.canvas.blit(art.tile(TILE, kind, (x + y) % 2), (left, top))
+                if cell in a.portals:
+                    phase = (pg.time.get_ticks() // 80) % 12
+                    self.canvas.blit(art.portal_pad(TILE, a.portal_marks[cell], phase), (left, top))
                 if kind == "floor" and cell in a.items and cell not in a.fire:
                     center = (left + TILE // 2, top + TILE // 2)
                     icon = art.pickup_icon(a.items[cell], TILE - 4)
@@ -1602,6 +1732,9 @@ class Game:
             pg.draw.circle(self.canvas, (102, 217, 255), center, 12, 2)
 
         art.draw_blasts(self.canvas, a.blast_visuals, (OX, OY), TILE)
+        for (x, y), remaining in a.portal_flashes.items():
+            center = (OX + x * TILE + TILE // 2, OY + y * TILE + TILE // 2)
+            art.portal_flash(self.canvas, center, a.portal_marks[x, y], remaining / PORTAL_FLASH)
 
         for start, end, _ in a.beams:
             origin = OX + start[0] * TILE + TILE // 2, OY + start[1] * TILE + TILE // 2
@@ -1634,6 +1767,12 @@ class Game:
             frame = (pg.time.get_ticks() // 130) % 2 if p.x % 1 or p.y % 1 else 0
             sprite = art.pilot(COLORS[p.number], p.facing, frame, 2)
             self.canvas.blit(sprite, sprite.get_rect(center=(cx, cy)))
+            if p.portal_charge:
+                meter = pg.Rect(cx - 16, cy - 22, 32, 5)
+                pg.draw.rect(self.canvas, (10, 16, 25), meter, border_radius=2)
+                meter.width = round(32 * min(1, p.portal_charge / PORTAL_HOLD))
+                pg.draw.rect(self.canvas, art.PORTAL_COLORS[a.portal_marks[p.pos] - 1],
+                             meter, border_radius=2)
 
             dx, dy = p.facing
             if p.ability in ("laser", "rocket"):
