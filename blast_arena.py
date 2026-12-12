@@ -64,6 +64,7 @@ MAPS = {
     "portal": ("Portal Works", "Two pairs of pads link opposite corners."),
 }
 PORTAL_HOLD = 0.30
+PORTAL_STAND = 0.45
 PORTAL_FLASH = 0.36
 # Matching numbers connect. Each spawn has a pad two steps away and
 # the fixed crate pattern makes the first moves fair from every corner.
@@ -109,7 +110,10 @@ class Player:
     hazard_seen: bool = False
     hazard_ready_at: float = 0
     portal_charge: float = 0
+    portal_charging: tuple | None = None
+    portal_arrival: tuple | None = None
     portal_latched: bool = False
+    portal_blocked: bool = False
 
     @property
     def pos(self):
@@ -385,28 +389,39 @@ class Arena:
     def portal_destination(self, p):
         exit_cell = self.portals.get(p.pos)
         if (p.alive and exit_cell is not None and exit_cell not in self.fire
-                and self.walkable(exit_cell)
-                and not any(q.alive and q.pos == exit_cell for q in self.players)):
+                and self.walkable(exit_cell)):
             return exit_cell
         return None
 
-    def charge_portal(self, p, held, dt, *, moving=False):
+    def charge_portal(self, p, held, dt, *, standing=False):
+        cell = p.pos
+        if p.portal_arrival != cell:
+            p.portal_arrival = None
         if not held:
             p.portal_latched = False
-        destination = None if not held or moving or p.portal_latched else self.portal_destination(p)
-        if destination is None:
+        manual = held and not p.portal_latched
+        passive = standing and not held and p.portal_arrival != cell
+        charging = (cell, manual) if cell in self.portals and (manual or passive) else None
+        destination = self.portal_destination(p) if charging else None
+        p.portal_blocked = charging is not None and destination is None
+        if charging != p.portal_charging or destination is None:
             p.portal_charge = 0
-            return
-        p.portal_charge += dt
-        if p.portal_charge + 1e-9 < PORTAL_HOLD:
-            return
+        p.portal_charging = charging
+        if destination is None:
+            return False
+        p.portal_charge += dt / (PORTAL_HOLD if manual else PORTAL_STAND)
+        if p.portal_charge + 1e-9 < 1:
+            return False
 
-        self.portal_flashes[p.pos] = self.portal_flashes[destination] = PORTAL_FLASH
+        self.portal_flashes[cell] = self.portal_flashes[destination] = PORTAL_FLASH
         p.x, p.y = map(float, destination)
         p.move_target = None
         p.portal_charge = 0
-        p.portal_latched = True
+        p.portal_charging = None
+        p.portal_arrival = destination
+        p.portal_latched = held
         self.enter_tile(p)
+        return True
 
     def bot_wants_portal(self, p):
         if p.move_target is not None or p.portal_latched or not self.crates:
@@ -959,7 +974,7 @@ class Arena:
         self.beams = [(start, end, t - dt) for start, end, t in self.beams if t > dt]
 
         directions = directions or {}
-        portal_bots = set()
+        portal_still = set()
         if self.portals:
             self.portal_flashes = {c: t - dt for c, t in self.portal_flashes.items() if t > dt}
             # Teleport before the motion snapshot so rocket collisions don't
@@ -968,22 +983,23 @@ class Arena:
                 if not p.alive:
                     continue
                 if p.human:
-                    self.charge_portal(p, p.number in portal_holds, dt,
-                                       moving=directions.get(p.number, (0, 0)) != (0, 0))
+                    standing = directions.get(p.number, (0, 0)) == (0, 0)
+                    if self.charge_portal(p, p.number in portal_holds, dt, standing=standing):
+                        portal_still.add(p.number)
                 else:
                     held = self.bot_wants_portal(p)
                     if held:
-                        portal_bots.add(p.number)
+                        portal_still.add(p.number)
                     self.charge_portal(p, held, dt)
 
         previous_positions = {p.number: (p.x, p.y) for p in self.players}
         for p in self.players:
             p.slow_timer = max(0, p.slow_timer - dt)
             p.weapon_cooldown = max(0, p.weapon_cooldown - dt)
-            if p.alive:
+            if p.alive and p.number not in portal_still:
                 if p.human:
                     self.move(p, directions.get(p.number, (0, 0)), dt)
-                elif p.number not in portal_bots:
+                else:
                     self.bot(p, dt)
 
         self.update_rockets(dt, previous_positions)
@@ -1728,7 +1744,7 @@ class Game:
         a = self.arena
         self.text("BLAST ARENA", 28, 24, 36)
         self.text(
-            "PORTAL WORKS   /   HOLD E OR RB ON A PAD" if a.portals else "LAST PLAYER STANDING",
+            "PORTAL WORKS   /   STAND ON A PAD OR HOLD E / RB" if a.portals else "LAST PLAYER STANDING",
             30, 64, 20, (143, 161, 187)
         )
         self.text(
@@ -1795,10 +1811,10 @@ class Game:
             frame = (pg.time.get_ticks() // 130) % 2 if p.x % 1 or p.y % 1 else 0
             sprite = art.pilot(COLORS[p.number], p.facing, frame, 2)
             self.canvas.blit(sprite, sprite.get_rect(center=(cx, cy)))
-            if p.portal_charge:
+            if p.portal_charge and p.portal_charging[0] == p.pos:
                 meter = pg.Rect(cx - 16, cy - 22, 32, 5)
                 pg.draw.rect(self.canvas, (10, 16, 25), meter, border_radius=2)
-                meter.width = round(32 * min(1, p.portal_charge / PORTAL_HOLD))
+                meter.width = round(32 * min(1, p.portal_charge))
                 pg.draw.rect(self.canvas, art.PORTAL_COLORS[a.portal_marks[p.pos] - 1],
                              meter, border_radius=2)
 
@@ -1851,9 +1867,11 @@ class Game:
             )
 
             if p.alive:
+                status = (f"Slowed {p.slow_timer:.1f}s" if p.slow_timer > 0 else f"Speed {p.speed + 1}")
+                blocked = p.human and p.portal_blocked
                 self.text(
-                    f"Slowed {p.slow_timer:.1f}s" if p.slow_timer > 0 else f"Speed {p.speed + 1}",
-                    788, top + 72, 20, (143, 161, 187)
+                    "Portal exit blocked" if blocked else status,
+                    788, top + 72, 20, COLORS[2] if blocked else (143, 161, 187)
                 )
 
         self.draw_crate_drops()

@@ -20,7 +20,7 @@ Slow bombs use a snowflake icon on the board, in drops, and in the HUD. Planted 
 
 ## Portal Works
 
-Each starting corner has a portal two tiles away. Stand on a pad and hold **E** on the keyboard or **RB** (right bumper) on a controller for a moment to jump to the pad with the matching color and dot count. Walking across a pad does nothing, and you must release the button before jumping again. Only players travel; blasts and projectiles do not. An occupied, bomb-blocked, or burning exit won't let you through. Bots can use a pad when it offers a safe shortcut toward crates.
+Each starting corner has a portal two tiles away. Stop on a pad for about half a second, or hold **E** on the keyboard or **RB** (right bumper) on a controller for a quicker jump to the pad with the matching color and dot count. Just walking across a pad does nothing. Step off and back on to jump automatically again, or release and hold the button to return. Other players don't block an exit, but a regular bomb or active fire does. Only players travel; blasts and projectiles do not. Bots can use a pad when it offers a safe shortcut toward crates.
 
 ## Crate drops
 

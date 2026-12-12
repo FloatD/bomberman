@@ -9,7 +9,7 @@ os.environ["SDL_AUDIODRIVER"] = "dummy"
 import pygame as pg
 
 from blast_arena import (
-    COLS, DIRS, PORTAL_HOLD, PORTAL_WORKS, ROWS, SPAWNS,
+    COLS, DIRS, PORTAL_HOLD, PORTAL_STAND, PORTAL_WORKS, ROWS, SPAWNS,
     Arena, Bomb, Game, Rocket,
 )
 
@@ -69,33 +69,54 @@ class PortalArenaTests(unittest.TestCase):
         a.update(PORTAL_HOLD, portal_holds={0})
         self.assertEqual(p.pos, ENTRY)
 
-    def test_movement_and_release_cancel_the_charge(self):
+    def test_standing_activates_without_input_and_does_not_send_you_back(self):
+        a, p = self.arena, self.player
+        a.update(1.0, {0: (1, 0)})
+        a.update(PORTAL_STAND - .05)
+        self.assertEqual(p.pos, ENTRY)
+        a.update(.05)
+        self.assertEqual(p.pos, EXIT)
+        a.update(PORTAL_STAND)
+        self.assertEqual(p.pos, EXIT)
+        a.update(.5, {0: (1, 0)})
+        self.assertEqual(p.pos, (14, 13))
+        a.update(.5, {0: (-1, 0)})
+        self.assertEqual(p.pos, EXIT)
+        a.update(PORTAL_STAND)
+        self.assertEqual(p.pos, ENTRY)
+
+    def test_walking_through_a_pad_does_not_automatically_teleport(self):
+        a, p = self.arena, self.player
+        for _ in range(90):
+            a.update(1 / 60, {0: (1, 0)})
+        self.assertEqual(p.pos, (4, 1))
+        self.assertFalse(a.portal_flashes)
+
+    def test_held_interact_works_even_with_direction_into_a_wall(self):
         a, p = self.arena, self.player
         self.move_player_to(ENTRY)
-        a.update(.20, portal_holds={0})
-        a.update(.01, {0: (1, 0)}, portal_holds={0})
-        self.assertEqual(p.portal_charge, 0)
-        self.assertEqual(p.pos, ENTRY)
-        a.update(.20, portal_holds={0})
-        self.assertEqual(p.pos, ENTRY)
-        a.update(.01)
-        a.update(.20, portal_holds={0})
-        self.assertEqual(p.pos, ENTRY)
-        a.update(.10, portal_holds={0})
+        for _ in range(18):
+            a.update(1 / 60, {0: (0, -1)}, portal_holds={0})
         self.assertEqual(p.pos, EXIT)
         self.assertIsNone(p.move_target)
 
-    def test_blocked_exits_do_not_build_charge(self):
+    def test_other_players_do_not_block_the_exit(self):
         a, p = self.arena, self.player
         self.move_player_to(ENTRY)
         other = a.players[1]
         other.x, other.y = EXIT
-        a.update(PORTAL_HOLD, portal_holds={0})
-        self.assertEqual(p.portal_charge, 0)
-        other.x, other.y = SPAWNS[1]
+        other.portal_arrival = EXIT
+        a.update(PORTAL_STAND)
+        self.assertEqual(p.pos, EXIT)
+        self.assertEqual(other.pos, EXIT)
+
+    def test_blocked_exits_do_not_build_charge(self):
+        a, p = self.arena, self.player
+        self.move_player_to(ENTRY)
         a.bombs.append(Bomb(EXIT, 1, 1))
         a.update(PORTAL_HOLD, portal_holds={0})
         self.assertEqual(p.portal_charge, 0)
+        self.assertTrue(p.portal_blocked)
         a.bombs.clear()
         a.fire[EXIT] = 1
         a.update(PORTAL_HOLD, portal_holds={0})
@@ -104,6 +125,7 @@ class PortalArenaTests(unittest.TestCase):
         a.fire.clear()
         a.update(PORTAL_HOLD, portal_holds={0})
         self.assertEqual(p.pos, EXIT)
+        self.assertFalse(p.portal_blocked)
 
     def test_teleport_keeps_bombs_in_place_and_triggers_an_exit_slow_trap(self):
         a, p = self.arena, self.player
@@ -121,8 +143,8 @@ class PortalArenaTests(unittest.TestCase):
     def test_rocket_collision_does_not_treat_a_jump_as_a_board_crossing(self):
         a, p = self.arena, self.player
         self.move_player_to(ENTRY)
+        a.update(PORTAL_HOLD - .05, portal_holds={0})
         a.rockets.append(Rocket((8, 7), (1, 0), owner=2))
-        p.portal_charge = PORTAL_HOLD - .05
         a.update(.05, portal_holds={0})
         self.assertEqual(p.pos, EXIT)
         self.assertTrue(p.alive)
@@ -171,6 +193,21 @@ class PortalControlsTests(unittest.TestCase):
         self.assertEqual(p.pos, ENTRY)
         with patch.object(pg.key, "get_pressed", return_value=defaultdict(bool, {pg.K_e: True})):
             for _ in range(18):
+                g.update(1 / 60)
+        self.assertEqual(p.pos, EXIT)
+        g.draw()
+
+    def test_keyboard_player_can_walk_onto_portal_and_stop_without_pressing_e(self):
+        g = self.game
+        for key in (pg.K_SPACE, pg.K_RETURN, pg.K_RIGHT, pg.K_RIGHT, pg.K_RETURN):
+            self.key(key)
+        p = g.arena.players[0]
+        with patch.object(pg.key, "get_pressed", return_value=defaultdict(bool, {pg.K_d: True})):
+            for _ in range(60):
+                g.update(1 / 60)
+        self.assertEqual(p.pos, ENTRY)
+        with patch.object(pg.key, "get_pressed", return_value=defaultdict(bool)):
+            for _ in range(27):
                 g.update(1 / 60)
         self.assertEqual(p.pos, EXIT)
         g.draw()
